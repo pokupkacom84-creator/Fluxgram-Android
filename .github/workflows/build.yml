@@ -19,7 +19,6 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
       with:
-        fetch-depth: 1 # не качать всю историю
         submodules: 'recursive' # Важно для Telegram: подтягивает все подмодули
 
     - name: Set up JDK 17
