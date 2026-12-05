@@ -1,38 +1,70 @@
+
 name: Build Fluxgram APK
 
 on:
   push:
-    branches: [ master ]
-  workflow_dispatch: # Позволяет запускать сборку вручную
+    branches: [master]
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-      with:
-        submodules: 'recursive'   # Критически важно для подтягивания всех зависимостей (TMessagesProj_Modules и т.д.)
-        fetch-depth: 0            # Рекомендуется для корректной работы некоторых Gradle-плагинов
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
 
-    - name: Set up JDK 17
-      uses: actions/setup-java@v4
-      with:
-        java-version: '17'
-        distribution: 'temurin'
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: temurin
 
-    - name: Grant execute permission for gradlew
-      run: chmod +x gradlew
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
 
-    - name: Accept Android SDK Licenses
-      run: yes | sdkmanager --licenses || true
+      - name: Accept Android SDK Licenses
+        run: yes | sdkmanager --licenses || true
 
-    - name: Build with Gradle
-      run: ./gradlew :TMessagesProj_App:assembleAfatDebug -x lint -x test -Pandroid.injected.build.abi=arm64-v8a --build-cache --parallel --max-workers=4
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
-    - name: Upload APK
-      uses: actions/upload-artifact@v4
-      with:
-        name: Fluxgram-debug-apk
-        path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+      - name: Fix Kotlin annotations dependency conflict
+        run: |
+          cat > fix-dependencies.init.gradle <<'EOF'
+          gradle.beforeProject { project ->
+              project.buildscript.configurations.configureEach {
+                  resolutionStrategy.force(
+                      'org.jetbrains:annotations:23.0.0'
+                  )
+              }
+
+              project.configurations.configureEach {
+                  resolutionStrategy.force(
+                      'org.jetbrains:annotations:23.0.0'
+                  )
+              }
+          }
+          EOF
+
+      - name: Build with Gradle
+        run: |
+          ./gradlew :TMessagesProj_App:assembleAfatDebug \
+            -I fix-dependencies.init.gradle \
+            -x lint \
+            -x test \
+            -Pandroid.injected.build.abi=arm64-v8a \
+            --build-cache \
+            --parallel \
+            --max-workers=4 \
+            --stacktrace
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fluxgram-debug-apk
+          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          if-no-files-found: error
