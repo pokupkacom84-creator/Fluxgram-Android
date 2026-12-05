@@ -33,26 +33,41 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Install Android SDK packages
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+
+      - name: Configure Android SDK path
         shell: bash
         run: |
-          set -e
-          SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
-          yes | sdkmanager --sdk_root="$SDK_ROOT" --licenses
-          sdkmanager --sdk_root="$SDK_ROOT" --install \
-            "platform-tools" \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          if [ -z "$SDK_ROOT" ] || [ ! -d "$SDK_ROOT" ]; then
+            echo "Android SDK directory was not found."
+            exit 1
+          fi
+
           printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
+
+          echo "Android SDK: $SDK_ROOT"
+
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            echo "sdkmanager was not added to PATH."
+            exit 1
+          fi
+
+          sdkmanager --version
+
+          test -d "$SDK_ROOT/ndk/27.2.12479018"
+          test -d "$SDK_ROOT/build-tools/36.0.0"
+          test -d "$SDK_ROOT/platforms/android-36"
 
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x ./gradlew
 
-      - name: Configure dependency resolution for included Gradle builds
+      - name: Configure dependency resolution for Gradle builds
         shell: bash
         run: |
           cat > ci-dependency-resolution.init.gradle <<'EOF_GRADLE'
@@ -66,13 +81,15 @@ jobs:
           }
           EOF_GRADLE
 
-      - name: Build Afat Release APK
+      - name: Build universal Afat Release APK
         shell: bash
         run: |
           set -euo pipefail
+
           ./gradlew :TMessagesProj_App:assembleAfatRelease \
             --init-script ci-dependency-resolution.init.gradle \
             --no-configuration-cache \
+            --no-daemon \
             --max-workers=2 \
             --stacktrace \
             --console=plain \
@@ -83,15 +100,20 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
           APK="TMessagesProj_App/build/outputs/apk/afat/release/app.apk"
+
           if [ ! -s "$APK" ]; then
             echo "Release APK was not created at: $APK"
             find TMessagesProj_App/build/outputs/apk -type f -name '*.apk' -print || true
             exit 1
           fi
+
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+
           mkdir -p dist
           cp "$APK" dist/Fluxgram-Android-release.apk
+
           sha256sum dist/Fluxgram-Android-release.apk
           ls -lh dist/Fluxgram-Android-release.apk
 
