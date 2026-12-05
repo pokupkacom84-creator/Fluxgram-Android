@@ -1,14 +1,24 @@
 
-name: Build Fluxgram APK
+name: Build Fluxgram Android Release APK
 
 on:
   push:
-    branches: [master]
+    branches:
+      - master
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fluxgram-android-release-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
+    name: Build universal Android release APK
     runs-on: ubuntu-latest
+    timeout-minutes: 120
 
     steps:
       - name: Checkout repository
@@ -24,47 +34,65 @@ jobs:
           distribution: temurin
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
 
-      - name: Accept Android SDK Licenses
-        run: yes | sdkmanager --licenses || true
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x ./gradlew
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
-      - name: Fix Kotlin annotations dependency conflict
+      - name: Apply Kotlin annotations dependency resolution fix
+        shell: bash
         run: |
-          cat > fix-dependencies.init.gradle <<'EOF'
+          cat > fix-dependencies.init.gradle <<'EOF_GRADLE'
           gradle.beforeProject { project ->
               project.buildscript.configurations.configureEach {
-                  resolutionStrategy.force(
-                      'org.jetbrains:annotations:23.0.0'
-                  )
+                  resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
               }
 
               project.configurations.configureEach {
-                  resolutionStrategy.force(
-                      'org.jetbrains:annotations:23.0.0'
-                  )
+                  resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
               }
           }
-          EOF
+          EOF_GRADLE
 
-      - name: Build with Gradle
+      - name: Build universal release APK
+        shell: bash
         run: |
-          ./gradlew :TMessagesProj_App:assembleAfatDebug \
+          set -euo pipefail
+
+          ./gradlew :TMessagesProj_App:assembleAfatRelease \
             -I fix-dependencies.init.gradle \
             -x lint \
             -x test \
-            -Pandroid.injected.build.abi=arm64-v8a \
             --build-cache \
-            --parallel \
-            --max-workers=4 \
+            --no-configuration-cache \
+            --max-workers=2 \
             --stacktrace
 
-      - name: Upload APK
+      - name: Prepare single APK artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          APK_DIR="TMessagesProj_App/build/outputs/apk/afat/release"
+          mkdir -p dist
+
+          mapfile -t APK_FILES < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort)
+
+          if [ "${#APK_FILES[@]}" -ne 1 ]; then
+            echo "Expected exactly one universal release APK in $APK_DIR, found ${#APK_FILES[@]}"
+            printf '%s\n' "${APK_FILES[@]}"
+            exit 1
+          fi
+
+          cp "${APK_FILES[0]}" dist/Fluxgram-Android-release.apk
+          ls -lh dist/Fluxgram-Android-release.apk
+
+      - name: Upload release APK
         uses: actions/upload-artifact@v4
         with:
-          name: Fluxgram-debug-apk
-          path: TMessagesProj_App/build/outputs/apk/afat/debug/*.apk
+          name: Fluxgram-Android-Release
+          path: dist/Fluxgram-Android-release.apk
           if-no-files-found: error
+          retention-days: 30
