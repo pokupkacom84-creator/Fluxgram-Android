@@ -18,7 +18,7 @@ jobs:
   build:
     name: Build universal Android release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 240
 
     steps:
       - name: Checkout repository
@@ -45,15 +45,19 @@ jobs:
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 
-          if [ -z "$SDK_ROOT" ] || [ ! -x "$SDK_ROOT/build-tools/36.0.0/apksigner" ]; then
-            echo "Android SDK or build-tools 36.0.0 is missing."
+          if [ -z "$SDK_ROOT" ]; then
+            echo "Android SDK not found"
             exit 1
           fi
 
+          export ANDROID_HOME="$SDK_ROOT"
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+
           printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
 
-          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          test -d "$SDK_ROOT/platforms/android-36"
+          test -d "$SDK_ROOT/ndk/27.2.12479018"
+          test -x "$SDK_ROOT/build-tools/36.0.0/apksigner"
 
       - name: Align Media3 Android Gradle Plugin
         shell: bash
@@ -61,13 +65,14 @@ jobs:
           set -euo pipefail
 
           MEDIA_CATALOG="TMessagesProj_Modules/media/gradle/libs.versions.toml"
+
           test -f "$MEDIA_CATALOG"
 
           ROOT_AGP_VERSION="$(sed -nE 's/.*com\.android\.tools\.build:gradle:([0-9.]+).*/\1/p' build.gradle | head -n 1)"
           MEDIA_AGP_VERSION="$(sed -nE 's/^androidGradlePlugin = "([^"]+)".*/\1/p' "$MEDIA_CATALOG" | head -n 1)"
 
           if [ -z "$ROOT_AGP_VERSION" ] || [ -z "$MEDIA_AGP_VERSION" ]; then
-            echo "Unable to determine Android Gradle Plugin versions."
+            echo "Could not determine AGP versions"
             exit 1
           fi
 
@@ -77,7 +82,86 @@ jobs:
 
           grep -q "^androidGradlePlugin = \"$ROOT_AGP_VERSION\"$" "$MEDIA_CATALOG"
 
-      - name: Adapt Twidget sources to widget-sandbox API
+      - name: Set up Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if ! command -v rustup >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          fi
+
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          NOVA_DIR="TMessagesProj/jni/twidget/nova"
+
+          if [ ! -f "$NOVA_DIR/nova_embed_ffi/Cargo.toml" ]; then
+            echo "Nova source submodule is missing."
+            echo "Check recursive Git submodules."
+            exit 1
+          fi
+
+          (
+            cd "$NOVA_DIR"
+
+            rustc --version
+            cargo --version
+
+            rustup target add \
+              aarch64-linux-android \
+              armv7-linux-androideabi \
+              i686-linux-android \
+              x86_64-linux-android
+          )
+
+      - name: Build Nova Android libraries
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          export PATH="$HOME/.cargo/bin:$PATH"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+
+          export ANDROID_SDK_ROOT="$SDK_ROOT"
+          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/27.2.12479018"
+          export NDK_VERSION="27.2.12479018"
+          export ABIS="arm64-v8a armeabi-v7a x86_64 x86"
+
+          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
+
+          bash TMessagesProj/jni/prebuild/build_nova.sh
+
+          for ABI in arm64-v8a armeabi-v7a x86_64 x86; do
+            LIB="TMessagesProj/jni/prebuild/lib/$ABI/libnova_embed_ffi.a"
+
+            if [ ! -s "$LIB" ]; then
+              echo "Nova library missing: $LIB"
+              exit 1
+            fi
+
+            echo "Verified Nova library: $ABI"
+          done
+
+          test -s TMessagesProj/jni/prebuild/include/nova/nova_engine.h
+
+      - name: Verify native Twidget configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CMAKE_FILE="TMessagesProj/jni/twidget/twidget.cmake"
+
+          grep -Fq 'set(sandbox_definitions "TW_NOVA_ENGINE=1;TW_NO_QUICKJS=1")' "$CMAKE_FILE"
+
+          grep -Fq 'set(nova_library "${CMAKE_HOME_DIRECTORY}/prebuild/lib/${ANDROID_ABI}/libnova_embed_ffi.a")' "$CMAKE_FILE"
+
+          grep -Fq 'LINK_LIBRARIES "${nova_library}"' "$CMAKE_FILE"
+
+          echo "Twidget Nova configuration is intact."
+
+      - name: Adapt Twidget bridge to widget-sandbox API
         shell: bash
         run: |
           set -euo pipefail
@@ -114,7 +198,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not remove the unsupported WidgetSafeArea API")
+              raise SystemExit("Could not remove unsupported WidgetSafeArea API")
 
           bridge, count = re.subn(
               r'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare\(.*?\n\}\n',
@@ -125,7 +209,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not replace the unsupported validator prewarm API")
+              raise SystemExit("Could not adapt validator prewarm API")
 
           bridge, count = re.subn(
               r'extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_reserveThreads\(.*?\n\}\n',
@@ -136,7 +220,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not replace the unsupported thread reservation API")
+              raise SystemExit("Could not adapt thread reservation API")
 
           bridge, count = re.subn(
               r'\n\s*// A profile page \(context\.surface\):.*?\n'
@@ -150,7 +234,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not remove unsupported device safe-area and viewport options")
+              raise SystemExit("Could not adapt viewport and safe-area options")
 
           bridge, count = re.subn(
               r'\n\s*// The widget\'s code and the validator\'s run.*?\n#endif\n',
@@ -161,7 +245,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not remove the unsupported engine selection API")
+              raise SystemExit("Could not adapt JavaScript engine selection API")
 
           safe_area_function = """extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea(
               JNIEnv *e, jclass, jlong id, jbyteArray area) {
@@ -186,7 +270,7 @@ jobs:
           )
 
           if count != 1:
-              raise SystemExit("Could not adapt the native safe-area callback")
+              raise SystemExit("Could not adapt safe-area callback")
 
           unsupported = (
               "WidgetSurface::",
@@ -212,38 +296,7 @@ jobs:
 
           bridge_path.write_text(bridge)
 
-          cmake_path = Path("TMessagesProj/jni/twidget/twidget.cmake")
-          cmake = cmake_path.read_text()
-
-          old_definitions = 'set(sandbox_definitions "TW_NOVA_ENGINE=1;TW_NO_QUICKJS=1")'
-
-          if old_definitions in cmake:
-              cmake = cmake.replace(old_definitions, 'set(sandbox_definitions "")', 1)
-          elif 'set(sandbox_definitions "")' not in cmake:
-              raise SystemExit("Could not locate sandbox compile definitions")
-
-          include_variants = (
-              'set(sandbox_includes "${sandbox}/include;${nova_include}")',
-              'set(sandbox_includes "${sandbox}/include;${nova_include};${root}/packages/ios/Sources/CQuickJS/include")',
-              'set(sandbox_includes "${sandbox}/include;${root}/packages/ios/Sources/CQuickJS/include")'
-          )
-
-          new_includes = 'set(sandbox_includes "${sandbox}/include;${root}/packages/ios/Sources/CQuickJS/include")'
-
-          for variant in include_variants:
-              if variant in cmake:
-                  cmake = cmake.replace(variant, new_includes, 1)
-                  break
-          else:
-              if new_includes not in cmake:
-                  raise SystemExit("Could not locate sandbox include directories")
-
-          cmake_path.write_text(cmake)
-
-          qjs_header = Path("TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/include/qjs_shim.h")
-
-          if not qjs_header.is_file():
-              raise SystemExit(f"Missing QuickJS shim header: {qjs_header}")
+          print("Twidget bridge compatibility patch applied.")
           PY
 
           rm -rf TMessagesProj/.cxx TMessagesProj/build
@@ -259,6 +312,7 @@ jobs:
           set -euo pipefail
 
           KEYSTORE="TMessagesProj/config/release.keystore"
+
           mkdir -p TMessagesProj/config
 
           STORE_PASS="${RELEASE_STORE_PASSWORD:-android}"
@@ -303,6 +357,7 @@ jobs:
               project.buildscript.configurations.configureEach {
                   resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
               }
+
               project.configurations.configureEach {
                   resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
               }
@@ -325,19 +380,28 @@ jobs:
           set -euo pipefail
 
           APK_DIR="TMessagesProj_App/build/outputs/apk/afat/release"
-          mapfile -t APK_FILES < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort)
+
+          mapfile -t APK_FILES < <(
+            find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort
+          )
 
           if [ "${#APK_FILES[@]}" -ne 1 ]; then
-            echo "Expected exactly one Afat Release APK, found ${#APK_FILES[@]}"
+            echo "Expected exactly one Afat Release APK."
+            echo "Found: ${#APK_FILES[@]}"
             printf '%s\n' "${APK_FILES[@]}"
             exit 1
           fi
 
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "${APK_FILES[0]}"
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+
+          "$APKSIGNER" verify --verbose "${APK_FILES[0]}"
 
           mkdir -p dist
+
           cp "${APK_FILES[0]}" dist/Fluxgram-Android-release.apk
+
           sha256sum dist/Fluxgram-Android-release.apk
+
           ls -lh dist/Fluxgram-Android-release.apk
 
       - name: Upload Release APK
