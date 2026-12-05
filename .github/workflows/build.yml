@@ -45,7 +45,7 @@ jobs:
           TMessagesProj/.cxx
           TMessagesProj/build
           TMessagesProj_App/.cxx
-        key: ${{ runner.os }}-ndk27.2.12479018-native-${{ hashFiles('TMessagesProj/jni/**', 'TMessagesProj_Modules/webrtc/**', 'gradle.properties') }}
+        key: ${{ runner.os }}-ndk27.2.12479018-native-${{ github.run_number }}
         restore-keys: |
           ${{ runner.os }}-ndk27.2.12479018-native-
 
