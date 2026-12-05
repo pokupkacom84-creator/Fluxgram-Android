@@ -1,413 +1,49 @@
-
-name: Build Fluxgram Android Release APK
+name: Build Fluxgram APK
 
 on:
   push:
-    branches:
-      - master
+    branches: [ master ]
   workflow_dispatch:
-
-permissions:
-  contents: read
-
-concurrency:
-  group: fluxgram-android-release-${{ github.ref }}
-  cancel-in-progress: false
 
 jobs:
   build:
-    name: Build universal Android release APK
     runs-on: ubuntu-latest
-    timeout-minutes: 240
 
     steps:
-      - name: Checkout repository
+      - name: Checkout code
         uses: actions/checkout@v4
         with:
           submodules: recursive
-          fetch-depth: 0
+          fetch-depth: 1
 
-      - name: Set up JDK 17
+      - name: Set up JDK 21
         uses: actions/setup-java@v4
         with:
+          java-version: '21'
           distribution: temurin
-          java-version: '17'
+          cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v4
-        with:
-          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
+        uses: android-actions/setup-android@v3
 
-      - name: Configure Android SDK
-        shell: bash
+      - name: Install NDK
         run: |
-          set -euo pipefail
+          echo "y" | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager \
+            "ndk;27.2.12479018" \
+            "platforms;android-36" \
+            "build-tools;36.0.0"
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+      - name: Grant execute permission for gradlew
+        run: chmod +x gradlew
 
-          if [ -z "$SDK_ROOT" ]; then
-            echo "Android SDK not found"
-            exit 1
-          fi
-
-          export ANDROID_HOME="$SDK_ROOT"
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-
-          printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
-
-          test -d "$SDK_ROOT/platforms/android-36"
-          test -d "$SDK_ROOT/ndk/27.2.12479018"
-          test -x "$SDK_ROOT/build-tools/36.0.0/apksigner"
-
-      - name: Align Media3 Android Gradle Plugin
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          MEDIA_CATALOG="TMessagesProj_Modules/media/gradle/libs.versions.toml"
-
-          test -f "$MEDIA_CATALOG"
-
-          ROOT_AGP_VERSION="$(sed -nE 's/.*com\.android\.tools\.build:gradle:([0-9.]+).*/\1/p' build.gradle | head -n 1)"
-          MEDIA_AGP_VERSION="$(sed -nE 's/^androidGradlePlugin = "([^"]+)".*/\1/p' "$MEDIA_CATALOG" | head -n 1)"
-
-          if [ -z "$ROOT_AGP_VERSION" ] || [ -z "$MEDIA_AGP_VERSION" ]; then
-            echo "Could not determine AGP versions"
-            exit 1
-          fi
-
-          if [ "$ROOT_AGP_VERSION" != "$MEDIA_AGP_VERSION" ]; then
-            sed -i -E "s/^androidGradlePlugin = \"[^\"]+\"/androidGradlePlugin = \"$ROOT_AGP_VERSION\"/" "$MEDIA_CATALOG"
-          fi
-
-          grep -q "^androidGradlePlugin = \"$ROOT_AGP_VERSION\"$" "$MEDIA_CATALOG"
-
-      - name: Set up Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
-          fi
-
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.cargo/bin:$PATH"
-
-          NOVA_DIR="TMessagesProj/jni/twidget/nova"
-
-          if [ ! -f "$NOVA_DIR/nova_embed_ffi/Cargo.toml" ]; then
-            echo "Nova source submodule is missing."
-            echo "Check recursive Git submodules."
-            exit 1
-          fi
-
-          (
-            cd "$NOVA_DIR"
-
-            rustc --version
-            cargo --version
-
-            rustup target add \
-              aarch64-linux-android \
-              armv7-linux-androideabi \
-              i686-linux-android \
-              x86_64-linux-android
-          )
-
-      - name: Build Nova Android libraries
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          export PATH="$HOME/.cargo/bin:$PATH"
-
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-
-          export ANDROID_SDK_ROOT="$SDK_ROOT"
-          export ANDROID_NDK_HOME="$SDK_ROOT/ndk/27.2.12479018"
-          export NDK_VERSION="27.2.12479018"
-          export ABIS="arm64-v8a armeabi-v7a x86_64 x86"
-
-          test -f "$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake"
-
-          bash TMessagesProj/jni/prebuild/build_nova.sh
-
-          for ABI in arm64-v8a armeabi-v7a x86_64 x86; do
-            LIB="TMessagesProj/jni/prebuild/lib/$ABI/libnova_embed_ffi.a"
-
-            if [ ! -s "$LIB" ]; then
-              echo "Nova library missing: $LIB"
-              exit 1
-            fi
-
-            echo "Verified Nova library: $ABI"
-          done
-
-          test -s TMessagesProj/jni/prebuild/include/nova/nova_engine.h
-
-      - name: Verify native Twidget configuration
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          CMAKE_FILE="TMessagesProj/jni/twidget/twidget.cmake"
-
-          grep -Fq 'set(sandbox_definitions "TW_NOVA_ENGINE=1;TW_NO_QUICKJS=1")' "$CMAKE_FILE"
-
-          grep -Fq 'set(nova_library "${CMAKE_HOME_DIRECTORY}/prebuild/lib/${ANDROID_ABI}/libnova_embed_ffi.a")' "$CMAKE_FILE"
-
-          grep -Fq 'LINK_LIBRARIES "${nova_library}"' "$CMAKE_FILE"
-
-          echo "Twidget Nova configuration is intact."
-
-      - name: Adapt Twidget bridge to widget-sandbox API
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          python3 - <<'PY'
-          from pathlib import Path
-          import re
-
-          bridge_path = Path("TMessagesProj/jni/twidget/twidget-bridge.cpp")
-          bridge = bridge_path.read_text()
-
-          def replace_once(old, new, label):
-              global bridge
-              count = bridge.count(old)
-              if count != 1:
-                  raise SystemExit(f"Expected one occurrence for {label}, found {count}")
-              bridge = bridge.replace(old, new, 1)
-
-          replace_once(
-              '    if (value["surface"].asString() == "profile")\n'
-              '        context.surface = twidget::WidgetSurface::Profile;\n',
-              '',
-              "profile surface API"
-          )
-
-          bridge, count = re.subn(
-              r'\n// \{"top","right","bottom","left"\} in CSS px, the device.*?\n'
-              r'twidget::WidgetSafeArea parseDeviceSafeArea\(const twidget::Json &value\) \{\n'
-              r'.*?\n\}\n',
-              '\n',
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not remove unsupported WidgetSafeArea API")
-
-          bridge, count = re.subn(
-              r'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare\(.*?\n\}\n',
-              'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare(JNIEnv *, jclass, jbyteArray) {}\n',
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not adapt validator prewarm API")
-
-          bridge, count = re.subn(
-              r'extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_reserveThreads\(.*?\n\}\n',
-              'extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_reserveThreads(JNIEnv *, jclass, jint) { return 0; }\n',
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not adapt thread reservation API")
-
-          bridge, count = re.subn(
-              r'\n\s*// A profile page \(context\.surface\):.*?\n'
-              r'\s*options\.safeArea = parseDeviceSafeArea\(\(\*value\)\["safeArea"\]\);\n'
-              r'\s*if \(\(\*value\)\["viewportHeight"\]\.isNumber\(\)\)\n'
-              r'\s*options\.viewportHeight = \(\*value\)\["viewportHeight"\]\.asNumber\(\);\n',
-              '\n',
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not adapt viewport and safe-area options")
-
-          bridge, count = re.subn(
-              r'\n\s*// The widget\'s code and the validator\'s run.*?\n#endif\n',
-              '\n',
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not adapt JavaScript engine selection API")
-
-          safe_area_function = """extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea(
-              JNIEnv *e, jclass, jlong id, jbyteArray area) {
-              auto session = get(id);
-              if (!session)
-                  return;
-              auto value = twidget::Json::parse(bytes(e, area));
-              if (!value)
-                  return;
-              const auto &content = (*value)["content"];
-              auto inset = parseSafeArea(content.isObject() ? content : *value);
-              session->input([owner = session.get(), inset](auto &) { owner->host->setContentSafeArea(inset); });
-          }
-          """
-
-          bridge, count = re.subn(
-              r'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea\(.*?\n\}\n',
-              safe_area_function,
-              bridge,
-              count=1,
-              flags=re.S
-          )
-
-          if count != 1:
-              raise SystemExit("Could not adapt safe-area callback")
-
-          unsupported = (
-              "WidgetSurface::",
-              "WidgetSafeArea",
-              "TrustedValidator::prepare",
-              "quickjsDefaultBackend",
-              "JSThread::reserved",
-              "JSThread::reserve",
-              "options.safeArea",
-              "options.viewportHeight",
-              "options.engine",
-              "options.validatorEngine",
-              "QuickJSBackend::",
-              "novaAvailable",
-              "novaDescription",
-              "host->setViewportHeight",
-              "host->setSafeArea"
-          )
-
-          for token in unsupported:
-              if token in bridge:
-                  raise SystemExit(f"Unsupported API remains: {token}")
-
-          bridge_path.write_text(bridge)
-
-          print("Twidget bridge compatibility patch applied.")
-          PY
-
-          rm -rf TMessagesProj/.cxx TMessagesProj/build
-
-      - name: Prepare Release signing keystore
-        shell: bash
+      - name: Build Debug APK
+        run: ./gradlew :TMessagesProj_App:assembleDebug --no-daemon --stacktrace
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
+          GRADLE_OPTS: "-Xmx4g -Xms512m"
 
-          KEYSTORE="TMessagesProj/config/release.keystore"
-
-          mkdir -p TMessagesProj/config
-
-          STORE_PASS="${RELEASE_STORE_PASSWORD:-android}"
-          KEY_ALIAS="${RELEASE_KEY_ALIAS:-androidkey}"
-          KEY_PASS="${RELEASE_KEY_PASSWORD:-android}"
-
-          if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ]; then
-            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
-          elif [ ! -s "$KEYSTORE" ]; then
-            keytool -genkeypair \
-              -noprompt \
-              -v \
-              -keystore "$KEYSTORE" \
-              -storetype JKS \
-              -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
-              -alias "$KEY_ALIAS" \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=Fluxgram CI, OU=Android, O=Fluxgram, C=US"
-          fi
-
-          {
-            printf '\nRELEASE_STORE_PASSWORD=%s\n' "$STORE_PASS"
-            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
-            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASS"
-          } >> gradle.properties
-
-          test -s "$KEYSTORE"
-
-      - name: Grant execute permission for Gradle wrapper
-        run: chmod +x ./gradlew
-
-      - name: Build Afat Release APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          cat > ci-dependency-resolution.init.gradle <<'EOF_GRADLE'
-          gradle.beforeProject { project ->
-              project.buildscript.configurations.configureEach {
-                  resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
-              }
-
-              project.configurations.configureEach {
-                  resolutionStrategy.force('org.jetbrains:annotations:23.0.0')
-              }
-          }
-          EOF_GRADLE
-
-          ./gradlew :TMessagesProj_App:assembleAfatRelease \
-            --init-script ci-dependency-resolution.init.gradle \
-            --no-configuration-cache \
-            --no-daemon \
-            --max-workers=2 \
-            --stacktrace \
-            --console=plain \
-            -x lint \
-            -x test
-
-      - name: Verify and prepare APK
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          APK_DIR="TMessagesProj_App/build/outputs/apk/afat/release"
-
-          mapfile -t APK_FILES < <(
-            find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort
-          )
-
-          if [ "${#APK_FILES[@]}" -ne 1 ]; then
-            echo "Expected exactly one Afat Release APK."
-            echo "Found: ${#APK_FILES[@]}"
-            printf '%s\n' "${APK_FILES[@]}"
-            exit 1
-          fi
-
-          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-
-          "$APKSIGNER" verify --verbose "${APK_FILES[0]}"
-
-          mkdir -p dist
-
-          cp "${APK_FILES[0]}" dist/Fluxgram-Android-release.apk
-
-          sha256sum dist/Fluxgram-Android-release.apk
-
-          ls -lh dist/Fluxgram-Android-release.apk
-
-      - name: Upload Release APK
+      - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: Fluxgram-Android-Release
-          path: dist/Fluxgram-Android-release.apk
-          if-no-files-found: error
-          retention-days: 30
+          name: fluxgram-debug-${{ github.run_number }}
+          path: TMessagesProj_App/build/outputs/apk/debug/*.apk
+          retention-days: 7
