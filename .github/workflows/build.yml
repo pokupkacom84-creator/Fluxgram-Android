@@ -89,6 +89,36 @@ jobs:
 
           test "$ROOT_AGP_VERSION" = "$MEDIA_AGP_VERSION"
 
+      - name: Fix Twidget QuickJS shim include path
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          CMAKE_FILE="TMessagesProj/jni/twidget/twidget.cmake"
+          QJS_INCLUDE="TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/include"
+          QJS_HEADER="$QJS_INCLUDE/qjs_shim.h"
+          QUICKJS_HEADER="TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/quickjs/quickjs.h"
+
+          test -f "$CMAKE_FILE"
+          test -f "$QJS_HEADER"
+          test -f "$QUICKJS_HEADER"
+
+          python3 - <<'PY_PATCH'
+          from pathlib import Path
+
+          path = Path("TMessagesProj/jni/twidget/twidget.cmake")
+          content = path.read_text()
+          old = 'set(sandbox_includes "${sandbox}/include;${nova_include}")'
+          new = 'set(sandbox_includes "${sandbox}/include;${nova_include};${root}/packages/ios/Sources/CQuickJS/include")'
+
+          if new in content:
+              raise SystemExit("QuickJS shim include path is already configured")
+          if old not in content:
+              raise SystemExit("Could not find the expected sandbox_includes declaration in twidget.cmake")
+
+          path.write_text(content.replace(old, new, 1))
+          PY_PATCH
+
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x ./gradlew
 
