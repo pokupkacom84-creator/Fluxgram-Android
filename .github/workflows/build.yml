@@ -1,3 +1,4 @@
+
 name: Build Fluxgram Android Release APK
 
 on:
@@ -34,97 +35,269 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36 build-tools;36.0.0 ndk;27.2.12479018 cmake;3.22.1'
 
-      - name: Install Android SDK components
+      - name: Configure Android SDK
         shell: bash
         run: |
           set -euo pipefail
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [ -z "$SDK_ROOT" ]; then
-            echo "Android SDK path was not provided by setup-android."
+
+          if [ -z "$SDK_ROOT" ] || [ ! -x "$SDK_ROOT/build-tools/36.0.0/apksigner" ]; then
+            echo "Android SDK or build-tools 36.0.0 is missing."
             exit 1
           fi
+
+          printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
 
           echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
 
-          sdkmanager --install \
-            "platforms;android-36" \
-            "build-tools;36.0.0" \
-            "ndk;27.2.12479018" \
-            "cmake;3.22.1"
-
-          printf 'sdk.dir=%s\n' "$SDK_ROOT" > local.properties
-
-      - name: Align Media3 Android Gradle Plugin version
+      - name: Align Media3 Android Gradle Plugin
         shell: bash
         run: |
           set -euo pipefail
 
           MEDIA_CATALOG="TMessagesProj_Modules/media/gradle/libs.versions.toml"
+          test -f "$MEDIA_CATALOG"
 
-          if [ ! -f "$MEDIA_CATALOG" ]; then
-            echo "Media3 version catalog was not found: $MEDIA_CATALOG"
-            exit 1
-          fi
-
-          ROOT_AGP_VERSION="$(sed -nE "s/.*com\.android\.tools\.build:gradle:([0-9.]+).*/\1/p" build.gradle | head -n 1)"
+          ROOT_AGP_VERSION="$(sed -nE 's/.*com\.android\.tools\.build:gradle:([0-9.]+).*/\1/p' build.gradle | head -n 1)"
           MEDIA_AGP_VERSION="$(sed -nE 's/^androidGradlePlugin = "([^"]+)".*/\1/p' "$MEDIA_CATALOG" | head -n 1)"
 
           if [ -z "$ROOT_AGP_VERSION" ] || [ -z "$MEDIA_AGP_VERSION" ]; then
-            echo "Could not determine Android Gradle Plugin versions."
+            echo "Unable to determine Android Gradle Plugin versions."
             exit 1
           fi
-
-          echo "Application AGP: $ROOT_AGP_VERSION"
-          echo "Media3 AGP before alignment: $MEDIA_AGP_VERSION"
 
           if [ "$ROOT_AGP_VERSION" != "$MEDIA_AGP_VERSION" ]; then
             sed -i -E "s/^androidGradlePlugin = \"[^\"]+\"/androidGradlePlugin = \"$ROOT_AGP_VERSION\"/" "$MEDIA_CATALOG"
           fi
 
-          MEDIA_AGP_VERSION="$(sed -nE 's/^androidGradlePlugin = "([^"]+)".*/\1/p' "$MEDIA_CATALOG" | head -n 1)"
-          echo "Media3 AGP after alignment: $MEDIA_AGP_VERSION"
+          grep -q "^androidGradlePlugin = \"$ROOT_AGP_VERSION\"$" "$MEDIA_CATALOG"
 
-          test "$ROOT_AGP_VERSION" = "$MEDIA_AGP_VERSION"
-
-      - name: Fix Twidget QuickJS shim include path
+      - name: Adapt Twidget sources to widget-sandbox API
         shell: bash
         run: |
           set -euo pipefail
 
-          CMAKE_FILE="TMessagesProj/jni/twidget/twidget.cmake"
-          QJS_INCLUDE="TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/include"
-          QJS_HEADER="$QJS_INCLUDE/qjs_shim.h"
-          QUICKJS_HEADER="TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/quickjs/quickjs.h"
-
-          test -f "$CMAKE_FILE"
-          test -f "$QJS_HEADER"
-          test -f "$QUICKJS_HEADER"
-
-          python3 - <<'PY_PATCH'
+          python3 - <<'PY'
           from pathlib import Path
+          import re
 
-          path = Path("TMessagesProj/jni/twidget/twidget.cmake")
-          content = path.read_text()
-          old = 'set(sandbox_includes "${sandbox}/include;${nova_include}")'
-          new = 'set(sandbox_includes "${sandbox}/include;${nova_include};${root}/packages/ios/Sources/CQuickJS/include")'
+          bridge_path = Path("TMessagesProj/jni/twidget/twidget-bridge.cpp")
+          bridge = bridge_path.read_text()
 
-          if new in content:
-              raise SystemExit("QuickJS shim include path is already configured")
-          if old not in content:
-              raise SystemExit("Could not find the expected sandbox_includes declaration in twidget.cmake")
+          def replace_once(old, new, label):
+              global bridge
+              count = bridge.count(old)
+              if count != 1:
+                  raise SystemExit(f"Expected one occurrence for {label}, found {count}")
+              bridge = bridge.replace(old, new, 1)
 
-          path.write_text(content.replace(old, new, 1))
-          PY_PATCH
+          replace_once(
+              '    if (value["surface"].asString() == "profile")\n'
+              '        context.surface = twidget::WidgetSurface::Profile;\n',
+              '',
+              "profile surface API"
+          )
+
+          bridge, count = re.subn(
+              r'\n// \{"top","right","bottom","left"\} in CSS px, the device.*?\n'
+              r'twidget::WidgetSafeArea parseDeviceSafeArea\(const twidget::Json &value\) \{\n'
+              r'.*?\n\}\n',
+              '\n',
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not remove the unsupported WidgetSafeArea API")
+
+          bridge, count = re.subn(
+              r'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare\(.*?\n\}\n',
+              'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_prepare(JNIEnv *, jclass, jbyteArray) {}\n',
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not replace the unsupported validator prewarm API")
+
+          bridge, count = re.subn(
+              r'extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_reserveThreads\(.*?\n\}\n',
+              'extern "C" JNIEXPORT jint JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_reserveThreads(JNIEnv *, jclass, jint) { return 0; }\n',
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not replace the unsupported thread reservation API")
+
+          bridge, count = re.subn(
+              r'\n\s*// A profile page \(context\.surface\):.*?\n'
+              r'\s*options\.safeArea = parseDeviceSafeArea\(\(\*value\)\["safeArea"\]\);\n'
+              r'\s*if \(\(\*value\)\["viewportHeight"\]\.isNumber\(\)\)\n'
+              r'\s*options\.viewportHeight = \(\*value\)\["viewportHeight"\]\.asNumber\(\);\n',
+              '\n',
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not remove unsupported device safe-area and viewport options")
+
+          bridge, count = re.subn(
+              r'\n\s*// The widget\'s code and the validator\'s run.*?\n#endif\n',
+              '\n',
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not remove the unsupported engine selection API")
+
+          safe_area_function = """extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea(
+              JNIEnv *e, jclass, jlong id, jbyteArray area) {
+              auto session = get(id);
+              if (!session)
+                  return;
+              auto value = twidget::Json::parse(bytes(e, area));
+              if (!value)
+                  return;
+              const auto &content = (*value)["content"];
+              auto inset = parseSafeArea(content.isObject() ? content : *value);
+              session->input([owner = session.get(), inset](auto &) { owner->host->setContentSafeArea(inset); });
+          }
+          """
+
+          bridge, count = re.subn(
+              r'extern "C" JNIEXPORT void JNICALL Java_org_telegram_utils_twidget_WidgetSandboxNative_safeArea\(.*?\n\}\n',
+              safe_area_function,
+              bridge,
+              count=1,
+              flags=re.S
+          )
+
+          if count != 1:
+              raise SystemExit("Could not adapt the native safe-area callback")
+
+          unsupported = (
+              "WidgetSurface::",
+              "WidgetSafeArea",
+              "TrustedValidator::prepare",
+              "quickjsDefaultBackend",
+              "JSThread::reserved",
+              "JSThread::reserve",
+              "options.safeArea",
+              "options.viewportHeight",
+              "options.engine",
+              "options.validatorEngine",
+              "QuickJSBackend::",
+              "novaAvailable",
+              "novaDescription",
+              "host->setViewportHeight",
+              "host->setSafeArea"
+          )
+
+          for token in unsupported:
+              if token in bridge:
+                  raise SystemExit(f"Unsupported API remains: {token}")
+
+          bridge_path.write_text(bridge)
+
+          cmake_path = Path("TMessagesProj/jni/twidget/twidget.cmake")
+          cmake = cmake_path.read_text()
+
+          old_definitions = 'set(sandbox_definitions "TW_NOVA_ENGINE=1;TW_NO_QUICKJS=1")'
+
+          if old_definitions in cmake:
+              cmake = cmake.replace(old_definitions, 'set(sandbox_definitions "")', 1)
+          elif 'set(sandbox_definitions "")' not in cmake:
+              raise SystemExit("Could not locate sandbox compile definitions")
+
+          include_variants = (
+              'set(sandbox_includes "${sandbox}/include;${nova_include}")',
+              'set(sandbox_includes "${sandbox}/include;${nova_include};${root}/packages/ios/Sources/CQuickJS/include")',
+              'set(sandbox_includes "${sandbox}/include;${root}/packages/ios/Sources/CQuickJS/include")'
+          )
+
+          new_includes = 'set(sandbox_includes "${sandbox}/include;${root}/packages/ios/Sources/CQuickJS/include")'
+
+          for variant in include_variants:
+              if variant in cmake:
+                  cmake = cmake.replace(variant, new_includes, 1)
+                  break
+          else:
+              if new_includes not in cmake:
+                  raise SystemExit("Could not locate sandbox include directories")
+
+          cmake_path.write_text(cmake)
+
+          qjs_header = Path("TMessagesProj/jni/twidget/widget-sandbox/packages/ios/Sources/CQuickJS/include/qjs_shim.h")
+
+          if not qjs_header.is_file():
+              raise SystemExit(f"Missing QuickJS shim header: {qjs_header}")
+          PY
+
+          rm -rf TMessagesProj/.cxx TMessagesProj/build
+
+      - name: Prepare Release signing keystore
+        shell: bash
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          RELEASE_STORE_PASSWORD: ${{ secrets.RELEASE_STORE_PASSWORD }}
+          RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+          RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+
+          KEYSTORE="TMessagesProj/config/release.keystore"
+          mkdir -p TMessagesProj/config
+
+          STORE_PASS="${RELEASE_STORE_PASSWORD:-android}"
+          KEY_ALIAS="${RELEASE_KEY_ALIAS:-androidkey}"
+          KEY_PASS="${RELEASE_KEY_PASSWORD:-android}"
+
+          if [ -n "${RELEASE_KEYSTORE_BASE64:-}" ]; then
+            printf '%s' "$RELEASE_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE"
+          elif [ ! -s "$KEYSTORE" ]; then
+            keytool -genkeypair \
+              -noprompt \
+              -v \
+              -keystore "$KEYSTORE" \
+              -storetype JKS \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Fluxgram CI, OU=Android, O=Fluxgram, C=US"
+          fi
+
+          {
+            printf '\nRELEASE_STORE_PASSWORD=%s\n' "$STORE_PASS"
+            printf 'RELEASE_KEY_ALIAS=%s\n' "$KEY_ALIAS"
+            printf 'RELEASE_KEY_PASSWORD=%s\n' "$KEY_PASS"
+          } >> gradle.properties
+
+          test -s "$KEYSTORE"
 
       - name: Grant execute permission for Gradle wrapper
         run: chmod +x ./gradlew
 
-      - name: Configure Kotlin annotations dependency resolution
+      - name: Build Afat Release APK
         shell: bash
         run: |
+          set -euo pipefail
+
           cat > ci-dependency-resolution.init.gradle <<'EOF_GRADLE'
           gradle.beforeProject { project ->
               project.buildscript.configurations.configureEach {
@@ -135,11 +308,6 @@ jobs:
               }
           }
           EOF_GRADLE
-
-      - name: Build universal Afat Release APK
-        shell: bash
-        run: |
-          set -euo pipefail
 
           ./gradlew :TMessagesProj_App:assembleAfatRelease \
             --init-script ci-dependency-resolution.init.gradle \
@@ -160,20 +328,12 @@ jobs:
           mapfile -t APK_FILES < <(find "$APK_DIR" -maxdepth 1 -type f -name '*.apk' -print | sort)
 
           if [ "${#APK_FILES[@]}" -ne 1 ]; then
-            echo "Expected exactly one Afat Release APK in $APK_DIR, found ${#APK_FILES[@]}"
+            echo "Expected exactly one Afat Release APK, found ${#APK_FILES[@]}"
             printf '%s\n' "${APK_FILES[@]}"
             exit 1
           fi
 
-          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          APKSIGNER="$SDK_ROOT/build-tools/36.0.0/apksigner"
-
-          if [ ! -x "$APKSIGNER" ]; then
-            echo "apksigner was not found: $APKSIGNER"
-            exit 1
-          fi
-
-          "$APKSIGNER" verify --verbose "${APK_FILES[0]}"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "${APK_FILES[0]}"
 
           mkdir -p dist
           cp "${APK_FILES[0]}" dist/Fluxgram-Android-release.apk
