@@ -62,6 +62,40 @@ jobs:
         with:
           submodules: recursive
 
+      # В вашем репозитории может не быть содержимого сабмодулей (например TMessagesProj_Modules/media):
+      # тогда сборка падает на settings.gradle. Берём недостающие из оригинального DrKLO/Telegram.
+      - name: Докачать недостающие сабмодули (media и др.)
+        run: |
+          set -e
+          git clone --depth 1 --no-recurse-submodules https://github.com/DrKLO/Telegram.git /tmp/upstream
+          cd /tmp/upstream
+          git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | while read -r key path; do
+            name="${key#submodule.}"; name="${name%.path}"
+            url=$(git config -f .gitmodules --get "submodule.${name}.url")
+            sha=$(git ls-tree HEAD "$path" | awk '{print $3}')
+            dest="$GITHUB_WORKSPACE/$path"
+            if [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
+              echo "уже есть: $path"
+              continue
+            fi
+            echo "докачиваю: $path ($url @ $sha)"
+            mkdir -p "$dest"
+            git -C "$dest" init -q
+            git -C "$dest" remote add origin "$url"
+            if git -C "$dest" fetch -q --depth 1 origin "$sha"; then
+              git -C "$dest" checkout -q FETCH_HEAD
+            else
+              echo "::warning::не удалось взять точный коммит для $path, беру последний"
+              git -C "$dest" fetch -q --depth 1 origin HEAD
+              git -C "$dest" checkout -q FETCH_HEAD
+            fi
+            if [ -f "$dest/.gitmodules" ]; then
+              git -C "$dest" submodule update --init --recursive --depth 1 || true
+            fi
+            rm -rf "$dest/.git"
+          done
+          ls TMessagesProj_Modules/media | head
+
       - name: Освободить место на диске
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
@@ -1851,6 +1885,23 @@ jobs:
             echo "Secrets APP_ID/APP_HASH не заданы — используются ключи из репозитория"
           fi
 
+      - name: Проверка secret с ключом подписи
+        id: ks
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then echo "has=true" >> "$GITHUB_OUTPUT"; else echo "has=false" >> "$GITHUB_OUTPUT"; fi
+
+      # Без своего keystore ключ раньше создавался заново в каждой сборке, поэтому
+      # новый APK не ставился поверх старого (разная подпись). Теперь ключ создаётся
+      # один раз и хранится в кэше Actions, все следующие сборки подписываются им же.
+      - name: Кэш ключа подписи (для установки поверх старой версии)
+        if: steps.ks.outputs.has != 'true'
+        uses: actions/cache@v4
+        with:
+          path: TMessagesProj/config/release.keystore
+          key: fluxgram-keystore-v1
+
       - name: Keystore для подписи
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -1865,16 +1916,48 @@ jobs:
             echo "KS_ALIAS=${S_KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=${S_KEY_PASS}" >> "$GITHUB_ENV"
             echo "Используется ваш keystore из secrets"
+            echo "Подпись: ваш keystore из secrets (обновления ставятся поверх)." >> "$GITHUB_STEP_SUMMARY"
           else
-            rm -f TMessagesProj/config/release.keystore
-            keytool -genkeypair -noprompt -keystore TMessagesProj/config/release.keystore \
-              -alias fluxgram -keyalg RSA -keysize 2048 -validity 36500 \
-              -storepass android123 -keypass android123 -dname "CN=FluxGram, O=FluxGram, C=US"
+            if [ -s TMessagesProj/config/release.keystore ]; then
+              echo "Используется сохранённый ключ из кэша: подпись совпадает с прошлыми сборками"
+              echo "Подпись: ключ из кэша (как в прошлых сборках), обновления ставятся поверх." >> "$GITHUB_STEP_SUMMARY"
+            else
+              keytool -genkeypair -noprompt -keystore TMessagesProj/config/release.keystore \
+                -alias fluxgram -keyalg RSA -keysize 2048 -validity 36500 \
+                -storepass android123 -keypass android123 -dname "CN=FluxGram, O=FluxGram, C=US"
+              echo "Создан новый ключ, он сохранится в кэш для следующих сборок"
+              echo "Подпись: создан НОВЫЙ ключ. Этот APK не поставится поверх сборок со старым ключом (один раз удалите старую версию). Следующие сборки уже будут ставиться поверх." >> "$GITHUB_STEP_SUMMARY"
+            fi
             echo "KS_STORE_PASS=android123" >> "$GITHUB_ENV"
             echo "KS_ALIAS=fluxgram" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=android123" >> "$GITHUB_ENV"
-            echo "Создан временный keystore (для обновлений между сборками задайте KEYSTORE_BASE64)"
           fi
+
+      # Android не даёт поставить версию с меньшим versionCode поверх большей,
+      # поэтому к versionCode прибавляется номер запуска workflow: каждая сборка новее предыдущей.
+      - name: versionCode растёт с каждой сборкой
+        run: |
+          python3 - <<'PY'
+          import os, re, glob
+          run = int(os.environ.get("GITHUB_RUN_NUMBER", "0") or 0)
+          found = []
+          files = [f for f in glob.glob("**/gradle.properties", recursive=True)]
+          files += [f for f in glob.glob("**/build.gradle", recursive=True) if "/jni/" not in f and "/build/" not in f]
+          for f in files:
+              try:
+                  t = open(f, encoding="utf-8").read()
+              except Exception:
+                  continue
+              n = t
+              n = re.sub(r'(?m)^(\s*APP_VERSION_CODE\s*=\s*)(\d+)', lambda m: m.group(1) + str(int(m.group(2)) + run), n)
+              n = re.sub(r'(?m)^(\s*versionCode\s*=?\s*)(\d+)\b', lambda m: m.group(1) + str(int(m.group(2)) + run), n)
+              if n != t:
+                  open(f, "w", encoding="utf-8").write(n)
+                  found.append(f)
+                  print("versionCode +%d ->" % run, f)
+          if not found:
+              print("::warning::versionCode не найден в gradle-файлах, используется исходный (обновление поверх может не сработать, если версия ниже установленной)")
+          PY
 
       - name: Нативные библиотеки (libvpx, ffmpeg, boringssl)
         working-directory: TMessagesProj/jni
