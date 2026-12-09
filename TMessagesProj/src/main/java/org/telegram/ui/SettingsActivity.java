@@ -911,7 +911,7 @@ public class SettingsActivity extends BaseFragment implements NotificationCenter
         }
         switch (item.id) {
             case 100:
-                AlertsCreator.createSimpleAlert(getContext(), getString(R.string.FluxGramSettings), getString(R.string.FluxGramSettingsSoon), resourceProvider).show();
+                presentSettingFragment(new FluxGramSettingsActivity());
                 break;
             case 1:
                 presentSettingFragment(new UserInfoActivity());
