@@ -152,6 +152,39 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
 
     private final HashMap<String, ImportingStickers> importingStickersFiles = new HashMap<>();
     private final HashMap<String, ImportingStickers> importingStickersMap = new HashMap<>();
+    private final java.util.HashSet<TLObject> fluxGramDelayedRequests = new java.util.HashSet<>();
+
+    /**
+     * Delays the first network request of a message by ~12 seconds when the
+     * "use delay" ghost option is enabled. The message is already shown in the
+     * chat while it waits, so the UI stays responsive.
+     */
+    private boolean fluxGramDelaySend(TLObject req, Runnable action) {
+        if (!FluxGramConfig.ghostDelayedSend() || req == null) {
+            return false;
+        }
+        if (!(req instanceof TLRPC.TL_messages_sendMessage)
+                && !(req instanceof TLRPC.TL_messages_sendMedia)
+                && !(req instanceof TLRPC.TL_messages_sendMultiMedia)
+                && !(req instanceof TLRPC.TL_messages_forwardMessages)
+                && !(req instanceof TLRPC.TL_messages_sendInlineBotResult)) {
+            return false;
+        }
+        synchronized (fluxGramDelayedRequests) {
+            if (fluxGramDelayedRequests.remove(req)) {
+                return false;
+            }
+            fluxGramDelayedRequests.add(req);
+        }
+        Utilities.stageQueue.postRunnable(() -> {
+            try {
+                action.run();
+            } catch (Exception e) {
+                FileLog.e(e);
+            }
+        }, 12000);
+        return true;
+    }
 
     public static boolean checkUpdateStickersOrder(CharSequence text) {
         if (text instanceof Spannable) {
@@ -4002,6 +4035,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         if (messageObject == null || parentFragment == null) {
             return;
         }
+        if (FluxGramConfig.ghostReadOnAction()) {
+            getMessagesController().fluxGramMarkDialogAsRead(messageObject.getDialogId());
+        }
         TLRPC.TL_messages_sendReaction req = new TLRPC.TL_messages_sendReaction();
         if (messageObject.messageOwner.isThreadMessage && messageObject.messageOwner.fwd_from != null) {
             req.peer = getMessagesController().getInputPeer(messageObject.getFromChatId());
@@ -4498,6 +4534,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
         }
         if (peer == 0) {
             return;
+        }
+        if (FluxGramConfig.ghostReadOnAction()) {
+            getMessagesController().fluxGramMarkDialogAsRead(peer);
         }
         if (richMessage != null && DialogObject.isEncryptedDialog(peer)) {
             return;
@@ -5003,7 +5042,7 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
                 }
                 getUserConfig().saveConfig(false);
             }
-            newMsg.silent = !notify || MessagesController.getNotificationsSettings(currentAccount).getBoolean("silent_" + peer, false);
+            newMsg.silent = FluxGramConfig.ghostSendSilent() || !notify || MessagesController.getNotificationsSettings(currentAccount).getBoolean("silent_" + peer, false);
             if (newMsg.random_id == 0) {
                 newMsg.random_id = getNextRandomId();
             }
@@ -7735,6 +7774,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     protected void performSendMessageRequestMulti(final TLObject request, final ArrayList<MessageObject> msgObjs, final ArrayList<String> originalPaths, final ArrayList<Object> parentObjects, DelayedMessage delayedMessage, boolean scheduled) {
+        if (!scheduled && fluxGramDelaySend(request, () -> performSendMessageRequestMulti(request, msgObjs, originalPaths, parentObjects, delayedMessage, scheduled))) {
+            return;
+        }
         for (int a = 0, size = msgObjs.size(); a < size; a++) {
             putToSendingMessages(msgObjs.get(a).messageOwner, scheduled);
         }
@@ -8074,6 +8116,9 @@ public class SendMessagesHelper extends BaseController implements NotificationCe
     }
 
     protected void performSendMessageRequest(final TLObject req, final MessageObject msgObj, final String originalPath, DelayedMessage parentMessage, boolean check, DelayedMessage delayedMessage, Object parentObject, HashMap<String, String> params, boolean scheduled) {
+        if (!scheduled && fluxGramDelaySend(req, () -> performSendMessageRequest(req, msgObj, originalPath, parentMessage, check, delayedMessage, parentObject, params, scheduled))) {
+            return;
+        }
         if (req instanceof TLRPC.TL_messages_addPollAnswer) {
             TLRPC.TL_messages_addPollAnswer r = (TLRPC.TL_messages_addPollAnswer) req;
             if (r.answer.input_media instanceof TLRPC.TL_inputMediaUploadedDocument || r.answer.input_media instanceof TLRPC.TL_inputMediaUploadedPhoto) {

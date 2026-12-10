@@ -401,6 +401,7 @@ public class MessagesController extends BaseController implements NotificationCe
     private int statusRequest;
     private int statusSettingState;
     private boolean offlineSent;
+    private long fluxGramLastAutoOffline;
     private String uploadingAvatar;
     private final LongSparseArray<ArrayList<MessageObject>> welcomeMessages = new LongSparseArray<>();
 
@@ -762,7 +763,7 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public boolean isPremiumUser(TLRPC.User currentUser) {
-        return currentUser != null && currentUser.premium && !isSupportUser(currentUser);
+        return FluxGramConfig.localPremium() || currentUser != null && currentUser.premium && !isSupportUser(currentUser);
     }
 
     public boolean didPressTranscribeButtonEnough() {
@@ -8648,7 +8649,11 @@ public class MessagesController extends BaseController implements NotificationCe
         SimBindController.getInstance(currentAccount).onTimerTick();
 
         if (getUserConfig().isClientActivated()) {
-            if (!ignoreSetOnline && !FluxGramConfig.keepOffline() && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
+            if (FluxGramConfig.ghostAutoOffline() && Math.abs(currentTime - fluxGramLastAutoOffline) >= 60000) {
+                fluxGramLastAutoOffline = currentTime;
+                offlineSent = false;
+            }
+            if (!ignoreSetOnline && !FluxGramConfig.keepOffline() && !FluxGramConfig.ghostNoOnline() && !FluxGramConfig.ghostAutoOffline() && getConnectionsManager().getPauseTime() == 0 && ApplicationLoader.isScreenOn && !ApplicationLoader.mainInterfacePausedStageQueue) {
                 if (ApplicationLoader.mainInterfacePausedStageQueueTime != 0 && Math.abs(ApplicationLoader.mainInterfacePausedStageQueueTime - System.currentTimeMillis()) > 1000) {
                     if (statusSettingState != 1 && (lastStatusUpdateTime == 0 || Math.abs(System.currentTimeMillis() - lastStatusUpdateTime) >= 55000 || offlineSent)) {
                         statusSettingState = 1;
@@ -12576,6 +12581,9 @@ public class MessagesController extends BaseController implements NotificationCe
         long dialogId = messageObject.getDialogId();
         getMessagesStorage().markMessagesContentAsRead(dialogId, arrayList, 0, 0);
         getNotificationCenter().postNotificationName(NotificationCenter.messagesReadContent, dialogId, arrayList);
+        if (FluxGramConfig.ghostNoRead()) {
+            return;
+        }
         if (messageObject.getId() < 0) {
             markMessageAsRead(messageObject.getDialogId(), messageObject.messageOwner.random_id, Integer.MIN_VALUE);
         } else {
@@ -12604,6 +12612,9 @@ public class MessagesController extends BaseController implements NotificationCe
 
     public void markMentionMessageAsRead(int mid, long channelId, long did) {
         getMessagesStorage().markMentionMessageAsRead(-channelId, mid, did);
+        if (FluxGramConfig.ghostNoRead()) {
+            return;
+        }
         if (channelId != 0) {
             TLRPC.TL_channels_readMessageContents req = new TLRPC.TL_channels_readMessageContents();
             req.channel = getInputChannel(channelId);
@@ -12711,6 +12722,9 @@ public class MessagesController extends BaseController implements NotificationCe
         if (randomId == 0 || dialogId == 0 || ttl <= 0 && ttl != Integer.MIN_VALUE) {
             return;
         }
+        if (FluxGramConfig.ghostNoRead()) {
+            return;
+        }
         if (!DialogObject.isEncryptedDialog(dialogId)) {
             return;
         }
@@ -12728,6 +12742,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     private void completeReadTask(ReadTask task) {
+        if (FluxGramConfig.ghostNoRead()) {
+            return;
+        }
         if (task.replyId != 0 && task.monoForumPeerId == 0) {
             TLRPC.TL_messages_readDiscussion req = new TLRPC.TL_messages_readDiscussion();
             req.msg_id = (int) task.replyId;
@@ -12827,6 +12844,18 @@ public class MessagesController extends BaseController implements NotificationCe
                 readTasksMap.remove(dialogId);
             }
         });
+    }
+
+    /** Marks a dialog as read locally, used by the "read on action" ghost option. */
+    public void fluxGramMarkDialogAsRead(long dialogId) {
+        if (DialogObject.isEncryptedDialog(dialogId)) {
+            return;
+        }
+        TLRPC.Dialog dialog = dialogs_dict.get(dialogId);
+        if (dialog == null || dialog.top_message <= 0) {
+            return;
+        }
+        markDialogAsRead(dialogId, dialog.top_message, 0, dialog.last_message_date, false, 0, 0, true, 0);
     }
 
     public void markMentionsAsRead(long dialogId, long topicId) {
@@ -15782,35 +15811,39 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     protected void deleteMessagesByPush(long dialogId, ArrayList<Integer> ids, long channelId) {
-        getMessagesStorage().getStorageQueue().postRunnable(() -> {
-            AndroidUtilities.runOnUIThread(() -> {
-                getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, ids, channelId, false);
-                if (channelId == 0) {
-                    for (int b = 0, size2 = ids.size(); b < size2; b++) {
-                        Integer id = ids.get(b);
-                        MessageObject obj = dialogMessagesByIds.get(id);
-                        if (obj != null) {
-                            obj.deleted = true;
-                        }
+        AndroidUtilities.runOnUIThread(() -> {
+            final ArrayList<Integer> filteredIds = FluxGramSpy.processDeletedList(MessagesController.this, dialogId, ids, true);
+            if (filteredIds.isEmpty()) {
+                return;
+            }
+            getNotificationCenter().postNotificationName(NotificationCenter.messagesDeleted, filteredIds, channelId, false);
+            if (channelId == 0) {
+                for (int b = 0, size2 = filteredIds.size(); b < size2; b++) {
+                    Integer id = filteredIds.get(b);
+                    MessageObject obj = dialogMessagesByIds.get(id);
+                    if (obj != null) {
+                        obj.deleted = true;
                     }
-                } else {
-                    ArrayList<MessageObject> objs = dialogMessage.get(-channelId);
-                    if (objs != null) {
-                        for (int i = 0; i < objs.size(); ++i) {
-                            MessageObject obj = objs.get(i);
-                            for (int b = 0, size2 = ids.size(); b < size2; b++) {
-                                if (obj.getId() == ids.get(b)) {
-                                    obj.deleted = true;
-                                    break;
-                                }
+                }
+            } else {
+                ArrayList<MessageObject> objs = dialogMessage.get(-channelId);
+                if (objs != null) {
+                    for (int i = 0; i < objs.size(); ++i) {
+                        MessageObject obj = objs.get(i);
+                        for (int b = 0, size2 = filteredIds.size(); b < size2; b++) {
+                            if (obj.getId() == filteredIds.get(b)) {
+                                obj.deleted = true;
+                                break;
                             }
                         }
                     }
                 }
+            }
+            getMessagesStorage().getStorageQueue().postRunnable(() -> {
+                getMessagesStorage().deletePushMessages(dialogId, filteredIds);
+                ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId, filteredIds, false, true, 0, 0);
+                getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, channelId, filteredIds, dialogIds);
             });
-            getMessagesStorage().deletePushMessages(dialogId, ids);
-            ArrayList<Long> dialogIds = getMessagesStorage().markMessagesAsDeleted(dialogId, ids, false, true, 0, 0);
-            getMessagesStorage().updateDialogsWithDeletedMessages(dialogId, channelId, ids, dialogIds);
         });
     }
 
@@ -18180,6 +18213,7 @@ public class MessagesController extends BaseController implements NotificationCe
                             currentUser.id = update.user_id;
                             currentUser.status = update.status;
                         }
+                        FluxGramSpyDatabase.saveLastOnline(update.user_id, update.status != null ? update.status.expires : 0);
                         TLRPC.User toDbUser = new TLRPC.TL_user();
                         toDbUser.id = update.user_id;
                         toDbUser.status = update.status;
@@ -19297,6 +19331,12 @@ public class MessagesController extends BaseController implements NotificationCe
         LongSparseIntArray markAsReadMessagesOutboxFinal = markAsReadMessagesOutbox;
         LongSparseArray<ArrayList<Integer>> markContentAsReadMessagesFinal = markContentAsReadMessages;
         SparseIntArray markAsReadEncryptedFinal = markAsReadEncrypted;
+        deletedMessages = FluxGramSpy.processDeletedMessages(this, deletedMessages, true);
+        if (markAsReadMessagesOutbox != null) {
+            for (int i = 0; i < markAsReadMessagesOutbox.size(); i++) {
+                FluxGramSpyDatabase.saveReadMark(markAsReadMessagesOutbox.keyAt(i), markAsReadMessagesOutbox.valueAt(i));
+            }
+        }
         LongSparseArray<ArrayList<Integer>> deletedMessagesFinal = deletedMessages;
         LongSparseArray<ArrayList<Integer>> deletedQuickRepliesMessagesFinal = deletedQuickReplyMessages;
         LongSparseArray<ArrayList<Integer>> scheduledDeletedMessagesFinal = scheduledDeletedMessages;
@@ -19907,6 +19947,9 @@ public class MessagesController extends BaseController implements NotificationCe
     }
 
     public SponsoredMessagesInfo getSponsoredMessages(long dialogId) {
+        if (FluxGramConfig.disableAds()) {
+            return null;
+        }
         SponsoredMessagesInfo info = sponsoredMessages.get(dialogId);
         if (info != null && (info.loading || Math.abs(SystemClock.elapsedRealtime() - info.loadTime) <= 5 * 60 * 1000)) {
             return info;

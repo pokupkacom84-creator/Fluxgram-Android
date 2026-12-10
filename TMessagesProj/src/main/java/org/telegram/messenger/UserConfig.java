@@ -574,6 +574,9 @@ public class UserConfig extends BaseController {
 
     public boolean isPremium() {
         TLRPC.User user = currentUser;
+        if (FluxGramConfig.localPremium()) {
+            return true;
+        }
         if (user == null) {
             return false;
         }

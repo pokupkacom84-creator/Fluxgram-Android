@@ -59963,6 +59963,7 @@ public class TLRPC {
         public int ephemeralAnchorMsgId; // custom
         public long ephemeralReceiverBotId; //custom
         public boolean welcomeTemplateFirst; // custom
+        public boolean fluxgramDeleted; // custom: message was kept locally after being deleted
 
         private static Message fromConstructor(int constructor) {
             switch (constructor) {

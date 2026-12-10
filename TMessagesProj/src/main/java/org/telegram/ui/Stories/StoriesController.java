@@ -26,6 +26,7 @@ import org.telegram.messenger.DownloadSpeedEstimator;
 import org.telegram.messenger.FileLoader;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FileRefController;
+import org.telegram.messenger.FluxGramConfig;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MediaController;
@@ -1341,6 +1342,10 @@ public class StoriesController {
         if (newReadId > currentReadId) {
             if (!profile) {
                 storiesStorage.updateMaxReadId(dialogId, newReadId);
+            }
+            if (FluxGramConfig.ghostNoStories(currentAccount)) {
+                NotificationCenter.getInstance(currentAccount).postNotificationName(NotificationCenter.storiesReadUpdated);
+                return true;
             }
             TL_stories.TL_stories_readStories req = new TL_stories.TL_stories_readStories();
             req.peer = MessagesController.getInstance(currentAccount).getInputPeer(dialogId);

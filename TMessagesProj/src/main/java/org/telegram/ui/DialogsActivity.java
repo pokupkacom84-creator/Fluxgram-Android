@@ -113,6 +113,7 @@ import org.telegram.messenger.FeedReports;
 import org.telegram.messenger.FeedTelemetry;
 import org.telegram.messenger.FileLog;
 import org.telegram.messenger.FilesMigrationService;
+import org.telegram.messenger.FluxGramConfig;
 import org.telegram.messenger.ImageLoader;
 import org.telegram.messenger.ImageLocation;
 import org.telegram.messenger.ImageReceiver;
@@ -3445,6 +3446,13 @@ public class DialogsActivity extends BaseFragment implements NotificationCenter.
                 logoDrawable.setColorFilter(lastLogoDrawableColor = getThemedColor(Theme.key_telegram_color_dialogsLogo), PorterDuff.Mode.MULTIPLY);
                 SpannableStringBuilder ssb = new SpannableStringBuilder(getString(R.string.AppName));
                 ssb.setSpan(new ImageSpan(logoDrawable), 0, ssb.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                if (FluxGramConfig.ghostStatusInDialogs() && FluxGramConfig.ghostEnabled(currentAccount)) {
+                    ssb.append(" ");
+                    final int start = ssb.length() - 1;
+                    android.graphics.drawable.Drawable ghost = context.getResources().getDrawable(R.drawable.ghost).mutate();
+                    ghost.setBounds(0, 0, dp(20), dp(20));
+                    ssb.setSpan(new ImageSpan(ghost), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                }
                 actionBar.setTitle(ssb, statusDrawable);
                 updateStatus(UserConfig.getInstance(currentAccount).getCurrentUser(), false);
             }

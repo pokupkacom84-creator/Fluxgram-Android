@@ -10583,6 +10583,9 @@ public class MessagesStorage extends BaseController {
                 ArrayList<Long> messageIdsToFix = null;
 
                 if (cursor != null) {
+                    final java.util.HashSet<Integer> fluxgramDeletedIds = FluxGramConfig.spySaveDeleted()
+                            ? FluxGramSpyDatabase.getDeletedIds(dialogId)
+                            : new java.util.HashSet<>();
                     while (cursor.next()) {
                         messagesCount++;
                         if (!processMessages) {
@@ -10618,6 +10621,9 @@ public class MessagesStorage extends BaseController {
                         }
                         message.date = cursor.intValue(4);
                         message.dialog_id = dialogId;
+                        if (fluxgramDeletedIds.contains(message.id)) {
+                            message.fluxgramDeleted = true;
+                        }
                         if ((message.flags & TLRPC.MESSAGE_FLAG_HAS_VIEWS) != 0) {
                             message.views = cursor.intValue(7);
                             message.forwards = cursor.intValue(11);
@@ -12814,6 +12820,9 @@ public class MessagesStorage extends BaseController {
         if (messages != null) {
             ArrayList<TL_ephemeral.EphemeralMessage> ephemeralMessages = null;
             for (TLRPC.Message message : messages) {
+                if (message.edit_date != 0 && FluxGramConfig.spySaveEdits()) {
+                    FluxGramSpyDatabase.saveEditedMessage(MessageObject.getDialogId(message), message);
+                }
                 if (MessageObject.isEphemeralAndNotWelcome(message) && message.id > 0) {
                     final int topicId = (int) MessageObject.getTopicId(currentAccount, message, getForumTypeFlags(message.dialog_id));
                     if (ephemeralMessages == null) {
