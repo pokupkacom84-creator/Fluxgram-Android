@@ -1730,6 +1730,8 @@ jobs:
             echo "KS_ALIAS=fluxgram" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=android123" >> "$GITHUB_ENV"
             echo "Создан временный keystore (для обновлений между сборками задайте KEYSTORE_BASE64)"
+            echo "::warning::Временный keystore: подпись каждый раз новая, поверх старой установки не встанет. Задай KEYSTORE_BASE64 / KEYSTORE_PASSWORD / KEY_ALIAS / KEY_PASSWORD"
+            echo "⚠️ Подпись временная: обновление поверх установленной версии не пройдёт, пока не заданы secrets KEYSTORE_*" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Починка файлов FluxGram из репозитория (импорты, типы)
@@ -1899,6 +1901,18 @@ jobs:
             "$BT/aapt2" dump badging "signed/$n.apk" | grep -E "^package:|sdkVersion|targetSdk|native-code" || true
           done
           ls -lh signed
+
+      - name: Проверка APK (целостность, подпись, манифест)
+        run: |
+          set -e
+          BT="$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -1)"; BT="${BT%/}"
+          for f in signed/*.apk; do
+            echo "=== $f"
+            unzip -tq "$f"
+            "$BT/apksigner" verify --verbose --print-certs "$f" | head -10
+            "$BT/aapt2" dump badging "$f" | grep -E "^package:|minSdk|targetSdk|native-code"
+            "$BT/aapt2" dump badging "$f" | grep -q "package: name='$APP_PACKAGE'" || { echo "::error::package name не $APP_PACKAGE"; exit 1; }
+          done
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
