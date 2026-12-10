@@ -1748,7 +1748,21 @@ jobs:
             sed -i '/^\s*onCreateActionBar(simpleActionBar);\s*$/d' "$f"
             echo "FluxGramSettingsPage: убран вызов onCreateActionBar(simpleActionBar)"
           fi
-          # 3) Диагностика: показать проблемные места
+          # 3) ChatMessageCell: Span передан в TextUtils.concat как CharSequence — оборачиваем в SpannableString
+          python3 - <<'PY'
+          p = "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java"
+          s = open(p, encoding="utf-8").read()
+          old = 'currentTimeString = TextUtils.concat(new FluxGramDeletedMarkerSpan(getContext()), " ", currentTimeString);'
+          new = ('{ android.text.SpannableString fgMarker = new android.text.SpannableString("\\u200B"); '
+                 'fgMarker.setSpan(new FluxGramDeletedMarkerSpan(getContext()), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); '
+                 'currentTimeString = TextUtils.concat(fgMarker, " ", currentTimeString); }')
+          if old in s:
+              open(p, "w", encoding="utf-8").write(s.replace(old, new))
+              print("ChatMessageCell: исправлен TextUtils.concat с FluxGramDeletedMarkerSpan")
+          else:
+              print("::warning::ChatMessageCell: строка с FluxGramDeletedMarkerSpan не найдена")
+          PY
+          # 4) Диагностика: показать проблемные места
           f=$J/ui/Cells/ChatMessageCell.java
           echo "--- ChatMessageCell: TextUtils.concat ---"; grep -n "TextUtils.concat\|decorateTime" "$f" | head -20
           echo "--- ChatMessageCell 15765-15790 ---"; sed -n 15765,15790p "$f"
