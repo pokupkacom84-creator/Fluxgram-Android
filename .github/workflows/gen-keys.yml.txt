@@ -1,0 +1,17 @@
+name: Generate Keystore
+on: workflow_dispatch
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create Keystore
+        run: |
+          keytool -genkeypair -v -keystore fluxgram.keystore -alias fluxgram -keyalg RSA -keysize 2048 -validity 10000 -storepass fluxgram123 -keypass fluxgram123 -dname "CN=FluxGram, O=FluxGram, C=US"
+      
+      - name: Convert to Base64
+        run: |
+          echo "========== НАЧАЛО КОДА ДЛЯ KEYSTORE_BASE64 =========="
+          base64 -w 0 fluxgram.keystore
+          echo ""
+          echo "========== КОНЕЦ КОДА =========="
