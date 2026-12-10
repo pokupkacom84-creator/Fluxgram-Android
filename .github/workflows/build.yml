@@ -136,7 +136,6 @@ jobs:
                   open(f, "w", encoding="utf-8").write(n)
                   print("applicationId ->", f)
 
-          # Исправлено: теперь мы заменяем package_name у всех клиентов, а не дублируем их
           for f in glob.glob("**/google-services.json", recursive=True):
               if f.startswith(".git"):
                   continue
@@ -454,6 +453,37 @@ jobs:
             echo "::warning::Создан временный keystore! Если вы пытаетесь обновить уже установленное приложение, установка упадёт. Удалите старую версию с телефона перед установкой новой."
           fi
 
+      - name: Починка файлов FluxGram из репозитория (импорты, типы)
+        run: |
+          set +e
+          J=TMessagesProj/src/main/java/org/telegram
+          # 1) FluxGramSpyDatabase: нет импорта ConnectionsManager
+          f=$J/messenger/FluxGramSpyDatabase.java
+          if [ -f "$f" ] && ! grep -q "import org.telegram.tgnet.ConnectionsManager;" "$f"; then
+            sed -i '0,/^import /s//import org.telegram.tgnet.ConnectionsManager;\nimport /' "$f"
+            echo "FluxGramSpyDatabase: добавлен import ConnectionsManager"
+          fi
+          # 2) FluxGramSettingsPage: simpleActionBar (SimpleActionBar) передаётся в метод, ждущий ActionBar
+          f=$J/ui/FluxGramSettingsPage.java
+          if [ -f "$f" ]; then
+            sed -i '/^\s*onCreateActionBar(simpleActionBar);\s*$/d' "$f"
+            echo "FluxGramSettingsPage: убран вызов onCreateActionBar(simpleActionBar)"
+          fi
+          # 3) ChatMessageCell: Span передан в TextUtils.concat как CharSequence — оборачиваем в SpannableString
+          python3 - <<'PY'
+          p = "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java"
+          s = open(p, encoding="utf-8").read()
+          old = 'currentTimeString = TextUtils.concat(new FluxGramDeletedMarkerSpan(getContext()), " ", currentTimeString);'
+          new = ('{ android.text.SpannableString fgMarker = new android.text.SpannableString("\\u200B"); '
+                 'fgMarker.setSpan(new FluxGramDeletedMarkerSpan(getContext()), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE); '
+                 'currentTimeString = TextUtils.concat(fgMarker, " ", currentTimeString); }')
+          if old in s:
+              open(p, "w", encoding="utf-8").write(s.replace(old, new))
+              print("ChatMessageCell: исправлен TextUtils.concat с FluxGramDeletedMarkerSpan")
+          else:
+              print("::warning::ChatMessageCell: строка с FluxGramDeletedMarkerSpan не найдена")
+          PY
+
       - name: Версия сборки (versionCode растёт с каждой сборкой)
         run: |
           set +e
@@ -462,9 +492,7 @@ jobs:
           changed=0
           for f in $(git ls-files '*.gradle' '*.gradle.kts' '*gradle.properties' '*.properties'); do
             if grep -qE "versionCode[ =]+[0-9]+|VERSION_CODE[ =]+[0-9]+" "$f"; then
-              echo "--- до: $f"; grep -nE "versionCode|VERSION_CODE" "$f"
               sed -i -E "s/(versionCode[ ]*=?[ ]*)[0-9]+/\1$VC/; s/(VERSION_CODE[ ]*=[ ]*)[0-9]+/\1$VC/" "$f"
-              echo "--- после: $f"; grep -nE "versionCode|VERSION_CODE" "$f"
               changed=1
             fi
           done
@@ -556,22 +584,14 @@ jobs:
           mkdir -p signed
           for f in out/*.apk; do
             n="$(basename "$f" .apk)"
-            
-            # ВАЖНО: Используем -P 16 для выравнивания под 16КБ страницы Android 15+.
-            # Если build-tools старые, откатываемся на -p (4КБ).
             "$BT/zipalign" -P 16 -f 4 "$f" "signed/$n-aligned.apk" || "$BT/zipalign" -p -f 4 "$f" "signed/$n-aligned.apk"
-            
             "$BT/apksigner" sign \
               --ks "$KS" --ks-key-alias "$KS_ALIAS" \
               --ks-pass "pass:$KS_STORE_PASS" --key-pass "pass:$KS_KEY_PASS" \
               --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
               --out "signed/$n.apk" "signed/$n-aligned.apk"
             rm -f "signed/$n-aligned.apk" "signed/$n.apk.idsig"
-            
-            # Проверка выравнивания
             "$BT/zipalign" -c -P 16 4 "signed/$n.apk" && echo "aligned OK: $n" || "$BT/zipalign" -c 4 "signed/$n.apk"
-            
-            # Проверка подписи и пакета
             "$BT/apksigner" verify -v --print-certs "signed/$n.apk" | head -12
             "$BT/aapt2" dump badging "signed/$n.apk" | grep -E "^package:|sdkVersion|targetSdk|native-code" || true
           done
