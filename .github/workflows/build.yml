@@ -1769,6 +1769,23 @@ jobs:
           echo "--- где используется FluxGram* ---"
           grep -rln "FluxGramSettingsPage\|FluxGramSpyDatabase" TMessagesProj/src | head
 
+      - name: Версия сборки (versionCode растёт с каждой сборкой)
+        run: |
+          set +e
+          VC=$(( $(date +%s) / 60 ))   # минуты с 1970 г.: всегда больше предыдущей сборки
+          echo "новый versionCode = $VC"
+          changed=0
+          for f in $(git ls-files '*.gradle' '*.gradle.kts' '*gradle.properties' '*.properties'); do
+            if grep -qE "versionCode[ =]+[0-9]+|VERSION_CODE[ =]+[0-9]+" "$f"; then
+              echo "--- до: $f"; grep -nE "versionCode|VERSION_CODE" "$f"
+              sed -i -E "s/(versionCode[ ]*=?[ ]*)[0-9]+/\1$VC/; s/(VERSION_CODE[ ]*=[ ]*)[0-9]+/\1$VC/" "$f"
+              echo "--- после: $f"; grep -nE "versionCode|VERSION_CODE" "$f"
+              changed=1
+            fi
+          done
+          [ "$changed" = 0 ] && echo "::warning::versionCode в gradle-файлах не найден"
+          exit 0
+
       - name: Нативные библиотеки (libvpx, ffmpeg, boringssl)
         working-directory: TMessagesProj/jni
         run: |
