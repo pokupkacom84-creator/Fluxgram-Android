@@ -52,7 +52,9 @@ jobs:
           # если в форке сабмодулей нет — берём недостающие из оригинального DrKLO/Telegram
           git clone --depth 1 --no-checkout https://github.com/DrKLO/Telegram.git /tmp/upstream || { echo "::error::не удалось клонировать DrKLO/Telegram"; exit 1; }
           cd /tmp/upstream
-          git checkout -q HEAD -- .gitmodules 2>/dev/null || git show HEAD:.gitmodules > .gitmodules
+          # --no-checkout оставляет пустой индекс, из-за чего submodule update не видит пути
+          git read-tree HEAD
+          git show HEAD:.gitmodules > .gitmodules
           for p in $(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}' | grep '^TMessagesProj/jni/'); do
             dst="$GITHUB_WORKSPACE/$p"
             if [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then continue; fi
