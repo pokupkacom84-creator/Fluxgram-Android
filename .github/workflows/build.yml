@@ -16,37 +16,12 @@ on:
         description: "Сменить имя пакета и название приложения"
         type: boolean
         default: true
-      ghost_read:
-        description: "Призрак: не отправлять «прочитано» (чаты, голосовые)"
-        type: boolean
-        default: true
-      ghost_typing:
-        description: "Призрак: не показывать «печатает…»"
-        type: boolean
-        default: true
-      ghost_online:
-        description: "Призрак: не показывать «в сети»"
-        type: boolean
-        default: true
-      ghost_stories:
-        description: "Призрак: не отмечать истории просмотренными"
-        type: boolean
-        default: true
-      ghost_offline:
-        description: "Призрак: автоматический «офлайн» после отправки сообщения"
-        type: boolean
-        default: false
 
 env:
   APP_NAME: FluxGram
   APP_PACKAGE: com.fluxgram.app
   ABI: ${{ inputs.abi }}
   REBRAND: ${{ inputs.rebrand }}
-  GHOST_READ: ${{ inputs.ghost_read }}
-  GHOST_TYPING: ${{ inputs.ghost_typing }}
-  GHOST_ONLINE: ${{ inputs.ghost_online }}
-  GHOST_STORIES: ${{ inputs.ghost_stories }}
-  GHOST_OFFLINE: ${{ inputs.ghost_offline }}
 
 defaults:
   run:
@@ -61,40 +36,6 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
-
-      # В вашем репозитории может не быть содержимого сабмодулей (например TMessagesProj_Modules/media):
-      # тогда сборка падает на settings.gradle. Берём недостающие из оригинального DrKLO/Telegram.
-      - name: Докачать недостающие сабмодули (media и др.)
-        run: |
-          set -e
-          git clone --depth 1 --no-recurse-submodules https://github.com/DrKLO/Telegram.git /tmp/upstream
-          cd /tmp/upstream
-          git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | while read -r key path; do
-            name="${key#submodule.}"; name="${name%.path}"
-            url=$(git config -f .gitmodules --get "submodule.${name}.url")
-            sha=$(git ls-tree HEAD "$path" | awk '{print $3}')
-            dest="$GITHUB_WORKSPACE/$path"
-            if [ -n "$(ls -A "$dest" 2>/dev/null)" ]; then
-              echo "уже есть: $path"
-              continue
-            fi
-            echo "докачиваю: $path ($url @ $sha)"
-            mkdir -p "$dest"
-            git -C "$dest" init -q
-            git -C "$dest" remote add origin "$url"
-            if git -C "$dest" fetch -q --depth 1 origin "$sha"; then
-              git -C "$dest" checkout -q FETCH_HEAD
-            else
-              echo "::warning::не удалось взять точный коммит для $path, беру последний"
-              git -C "$dest" fetch -q --depth 1 origin HEAD
-              git -C "$dest" checkout -q FETCH_HEAD
-            fi
-            if [ -f "$dest/.gitmodules" ]; then
-              git -C "$dest" submodule update --init --recursive --depth 1 || true
-            fi
-            rm -rf "$dest/.git"
-          done
-          ls TMessagesProj_Modules/media | head
 
       - name: Освободить место на диске
         run: |
@@ -1234,156 +1175,6 @@ jobs:
               '        android:pathData="M2.01,21L23,12 2.01,3 2,10l15,2 -15,2z"/>\n'
               '</vector>\n')
 
-          # --- экран настроек
-          frag = """package org.telegram.ui;
-
-          import android.content.Context;
-          import android.view.View;
-          import android.view.ViewGroup;
-          import android.widget.FrameLayout;
-          import android.widget.LinearLayout;
-          import android.widget.ScrollView;
-          import android.widget.TextView;
-
-          import org.telegram.messenger.AndroidUtilities;
-          import org.telegram.messenger.GhostMode;
-          import org.telegram.messenger.R;
-          import org.telegram.ui.ActionBar.ActionBar;
-          import org.telegram.ui.ActionBar.BaseFragment;
-          import org.telegram.ui.ActionBar.Theme;
-          import org.telegram.ui.Cells.HeaderCell;
-          import org.telegram.ui.Cells.TextCheckCell;
-
-          import java.util.ArrayList;
-
-          public class GhostSettingsActivity extends BaseFragment {
-
-              private static final String[] SUB_KEYS = {
-                      GhostMode.KEY_READ, GhostMode.KEY_STORIES, GhostMode.KEY_ONLINE,
-                      GhostMode.KEY_TYPING, GhostMode.KEY_OFFLINE
-              };
-              private static final String[] SUB_TITLES = {
-                      "Не читать сообщения", "Не читать истории", "Не отправлять «онлайн»",
-                      "Не отправлять «печатает»", "Автоматический «офлайн»"
-              };
-
-              private TextCheckCell master;
-              private final ArrayList<TextCheckCell> subCells = new ArrayList<>();
-
-              @Override
-              public View createView(Context context) {
-                  actionBar.setBackButtonImage(R.drawable.ic_ab_back);
-                  actionBar.setAllowOverlayTitle(true);
-                  actionBar.setTitle("FluxGram");
-                  actionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
-                      @Override
-                      public void onItemClick(int id) {
-                          if (id == -1) {
-                              finishFragment();
-                          }
-                      }
-                  });
-
-                  FrameLayout root = new FrameLayout(context);
-                  root.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
-                  fragmentView = root;
-
-                  ScrollView scroll = new ScrollView(context);
-                  root.addView(scroll, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-                  LinearLayout list = new LinearLayout(context);
-                  list.setOrientation(LinearLayout.VERTICAL);
-                  scroll.addView(list, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-                  addHeader(list, context, "Режим призрака");
-
-                  master = newCell(context);
-                  master.setOnClickListener(v -> {
-                      boolean value = !GhostMode.get(GhostMode.KEY_GHOST);
-                      GhostMode.set(GhostMode.KEY_GHOST, value);
-                      for (String k : SUB_KEYS) {
-                          GhostMode.set(k, value);
-                      }
-                      refresh();
-                  });
-                  list.addView(master, matchWrap());
-
-                  for (int i = 0; i < SUB_KEYS.length; i++) {
-                      final String key = SUB_KEYS[i];
-                      TextCheckCell cell = newCell(context);
-                      cell.setTextAndCheck(SUB_TITLES[i], GhostMode.get(key), i < SUB_KEYS.length - 1);
-                      cell.setOnClickListener(v -> {
-                          GhostMode.set(key, !GhostMode.get(key));
-                          int n = 0;
-                          for (String k : SUB_KEYS) {
-                              if (GhostMode.get(k)) n++;
-                          }
-                          GhostMode.set(GhostMode.KEY_GHOST, n > 0);
-                          refresh();
-                      });
-                      subCells.add(cell);
-                      list.addView(cell, matchWrap());
-                  }
-                  addNote(list, context, "Режим призрака включает или выключает все пункты сразу. Каждый пункт можно настроить отдельно.");
-
-                  addSwitch(list, context, "Читать при действиях", GhostMode.KEY_ACTION_READ);
-                  addNote(list, context, "Читает чат, когда вы отправляете сообщение или ставите реакцию.");
-
-                  addSwitch(list, context, "Отправлять без звука", GhostMode.KEY_SILENT);
-                  addNote(list, context, "Все сообщения по умолчанию отправляются без звука.");
-
-                  refresh();
-                  return fragmentView;
-              }
-
-              private void refresh() {
-                  int n = 0;
-                  for (int i = 0; i < SUB_KEYS.length; i++) {
-                      boolean v = GhostMode.get(SUB_KEYS[i]);
-                      if (v) n++;
-                      subCells.get(i).setChecked(v);
-                  }
-                  master.setTextAndCheck("Режим призрака  " + n + "/" + SUB_KEYS.length, GhostMode.get(GhostMode.KEY_GHOST), true);
-              }
-
-              private LinearLayout.LayoutParams matchWrap() {
-                  return new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-              }
-
-              private TextCheckCell newCell(Context context) {
-                  TextCheckCell cell = new TextCheckCell(context);
-                  cell.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-                  return cell;
-              }
-
-              private void addHeader(LinearLayout list, Context context, String title) {
-                  HeaderCell header = new HeaderCell(context);
-                  header.setText(title);
-                  header.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundWhite));
-                  list.addView(header, matchWrap());
-              }
-
-              private void addSwitch(LinearLayout list, Context context, String title, final String key) {
-                  final TextCheckCell cell = newCell(context);
-                  cell.setTextAndCheck(title, GhostMode.get(key), false);
-                  cell.setOnClickListener(v -> {
-                      boolean value = !GhostMode.get(key);
-                      GhostMode.set(key, value);
-                      cell.setChecked(value);
-                  });
-                  list.addView(cell, matchWrap());
-              }
-
-              private void addNote(LinearLayout list, Context context, String text) {
-                  TextView note = new TextView(context);
-                  note.setText(text);
-                  note.setTextSize(14);
-                  note.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteGrayText4));
-                  note.setPadding(AndroidUtilities.dp(21), AndroidUtilities.dp(10), AndroidUtilities.dp(21), AndroidUtilities.dp(16));
-                  list.addView(note, matchWrap());
-              }
-          }"""
-          open(base + "/GhostSettingsActivity.java", "w", encoding="utf-8").write(frag)
 
           tsc = open(base + "/Cells/TextSettingsCell.java", encoding="utf-8").read()
           tcc = open(base + "/Cells/TextCheckCell.java", encoding="utf-8").read()
@@ -1816,11 +1607,6 @@ jobs:
                   lp.setMargins(AndroidUtilities.dp(12), AndroidUtilities.dp(6), AndroidUtilities.dp(12), AndroidUtilities.dp(6));
                   list.addView(c, lp);
 
-                  TextSettingsCell ghost = new TextSettingsCell(context);
-                  ghost.setText("Режим призрака", true);
-                  ghost.setOnClickListener(v -> presentFragment(new GhostSettingsActivity()));
-                  c.addView(ghost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
                   TextSettingsCell spy = new TextSettingsCell(context);
                   spy.setText("Шпион", false);
                   spy.setOnClickListener(v -> presentFragment(new SpySettingsActivity()));
@@ -1836,6 +1622,8 @@ jobs:
               hub_ok = False
 
           # --- пункт в SettingsActivity: сверху, над разделом «Аккаунт»
+          if not hub_ok:
+              bail("экран «Шпион» не создан")
           s = open(sa_path, encoding="utf-8").read()
           if "R.string.FluxGramSettings" in s:
               report("ℹ️ Пункт «%s» уже есть в SettingsActivity" % TITLE)
@@ -1857,7 +1645,7 @@ jobs:
                   bail("не нашёл обработчик клика (case 1)")
               ind2 = mc.group(1)
               click = ('\n' + ind2 + 'case 28: {' +
-                       '\n' + ind2 + '    presentFragment(new ' + ("FluxHubActivity" if hub_ok else "GhostSettingsActivity") + '());' +
+                       '\n' + ind2 + '    presentFragment(new FluxHubActivity());' +
                        '\n' + ind2 + '    break;' +
                        '\n' + ind2 + '}')
               s = s[:mc.start()] + click + s[mc.start():]
@@ -1885,23 +1673,6 @@ jobs:
             echo "Secrets APP_ID/APP_HASH не заданы — используются ключи из репозитория"
           fi
 
-      - name: Проверка secret с ключом подписи
-        id: ks
-        env:
-          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then echo "has=true" >> "$GITHUB_OUTPUT"; else echo "has=false" >> "$GITHUB_OUTPUT"; fi
-
-      # Без своего keystore ключ раньше создавался заново в каждой сборке, поэтому
-      # новый APK не ставился поверх старого (разная подпись). Теперь ключ создаётся
-      # один раз и хранится в кэше Actions, все следующие сборки подписываются им же.
-      - name: Кэш ключа подписи (для установки поверх старой версии)
-        if: steps.ks.outputs.has != 'true'
-        uses: actions/cache@v4
-        with:
-          path: TMessagesProj/config/release.keystore
-          key: fluxgram-keystore-v1
-
       - name: Keystore для подписи
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -1916,48 +1687,16 @@ jobs:
             echo "KS_ALIAS=${S_KEY_ALIAS}" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=${S_KEY_PASS}" >> "$GITHUB_ENV"
             echo "Используется ваш keystore из secrets"
-            echo "Подпись: ваш keystore из secrets (обновления ставятся поверх)." >> "$GITHUB_STEP_SUMMARY"
           else
-            if [ -s TMessagesProj/config/release.keystore ]; then
-              echo "Используется сохранённый ключ из кэша: подпись совпадает с прошлыми сборками"
-              echo "Подпись: ключ из кэша (как в прошлых сборках), обновления ставятся поверх." >> "$GITHUB_STEP_SUMMARY"
-            else
-              keytool -genkeypair -noprompt -keystore TMessagesProj/config/release.keystore \
-                -alias fluxgram -keyalg RSA -keysize 2048 -validity 36500 \
-                -storepass android123 -keypass android123 -dname "CN=FluxGram, O=FluxGram, C=US"
-              echo "Создан новый ключ, он сохранится в кэш для следующих сборок"
-              echo "Подпись: создан НОВЫЙ ключ. Этот APK не поставится поверх сборок со старым ключом (один раз удалите старую версию). Следующие сборки уже будут ставиться поверх." >> "$GITHUB_STEP_SUMMARY"
-            fi
+            rm -f TMessagesProj/config/release.keystore
+            keytool -genkeypair -noprompt -keystore TMessagesProj/config/release.keystore \
+              -alias fluxgram -keyalg RSA -keysize 2048 -validity 36500 \
+              -storepass android123 -keypass android123 -dname "CN=FluxGram, O=FluxGram, C=US"
             echo "KS_STORE_PASS=android123" >> "$GITHUB_ENV"
             echo "KS_ALIAS=fluxgram" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=android123" >> "$GITHUB_ENV"
+            echo "Создан временный keystore (для обновлений между сборками задайте KEYSTORE_BASE64)"
           fi
-
-      # Android не даёт поставить версию с меньшим versionCode поверх большей,
-      # поэтому к versionCode прибавляется номер запуска workflow: каждая сборка новее предыдущей.
-      - name: versionCode растёт с каждой сборкой
-        run: |
-          python3 - <<'PY'
-          import os, re, glob
-          run = int(os.environ.get("GITHUB_RUN_NUMBER", "0") or 0)
-          found = []
-          files = [f for f in glob.glob("**/gradle.properties", recursive=True)]
-          files += [f for f in glob.glob("**/build.gradle", recursive=True) if "/jni/" not in f and "/build/" not in f]
-          for f in files:
-              try:
-                  t = open(f, encoding="utf-8").read()
-              except Exception:
-                  continue
-              n = t
-              n = re.sub(r'(?m)^(\s*APP_VERSION_CODE\s*=\s*)(\d+)', lambda m: m.group(1) + str(int(m.group(2)) + run), n)
-              n = re.sub(r'(?m)^(\s*versionCode\s*=?\s*)(\d+)\b', lambda m: m.group(1) + str(int(m.group(2)) + run), n)
-              if n != t:
-                  open(f, "w", encoding="utf-8").write(n)
-                  found.append(f)
-                  print("versionCode +%d ->" % run, f)
-          if not found:
-              print("::warning::versionCode не найден в gradle-файлах, используется исходный (обновление поверх может не сработать, если версия ниже установленной)")
-          PY
 
       - name: Нативные библиотеки (libvpx, ffmpeg, boringssl)
         working-directory: TMessagesProj/jni
