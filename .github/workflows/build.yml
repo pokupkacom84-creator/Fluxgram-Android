@@ -37,6 +37,38 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Подтянуть пустые сабмодули (third_party)
+        run: |
+          set +e
+          cd "$GITHUB_WORKSPACE"
+          echo "--- .gitmodules форка ---"; cat .gitmodules 2>/dev/null || echo "нет .gitmodules"
+          git submodule sync --recursive
+          git submodule update --init --recursive --depth 1 --force
+          echo "--- пустые каталоги после update ---"
+          for d in libyuv absl libprisma; do
+            echo "third_party/$d: $(ls -A TMessagesProj/jni/third_party/$d 2>/dev/null | wc -l) файлов"
+          done
+
+          # если в форке сабмодулей нет — берём недостающие из оригинального DrKLO/Telegram
+          git clone --depth 1 --no-checkout https://github.com/DrKLO/Telegram.git /tmp/upstream || { echo "::error::не удалось клонировать DrKLO/Telegram"; exit 1; }
+          cd /tmp/upstream
+          git checkout -q HEAD -- .gitmodules 2>/dev/null || git show HEAD:.gitmodules > .gitmodules
+          for p in $(git config -f .gitmodules --get-regexp '^submodule\..*\.path$' | awk '{print $2}' | grep '^TMessagesProj/jni/'); do
+            dst="$GITHUB_WORKSPACE/$p"
+            if [ -n "$(ls -A "$dst" 2>/dev/null)" ]; then continue; fi
+            echo ">>> $p пуст в форке, тяну из upstream"
+            git submodule update --init --depth 1 -- "$p" || { echo "::warning::не удалось получить $p"; continue; }
+            mkdir -p "$dst"
+            cp -a "/tmp/upstream/$p/." "$dst/"
+            rm -rf "$dst/.git"
+          done
+          cd "$GITHUB_WORKSPACE"
+          for d in libyuv absl libprisma; do
+            n=$(ls -A TMessagesProj/jni/third_party/$d 2>/dev/null | wc -l)
+            echo "third_party/$d: $n файлов"
+            if [ "$n" = "0" ]; then echo "::error::third_party/$d остался пустым"; exit 1; fi
+          done
+
       - name: Освободить место на диске
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL || true
@@ -1749,8 +1781,23 @@ jobs:
               echo '```'
               awk '/\* What went wrong:/{p=1} p{print} /\* Try:/{p=0}' "$f" | head -40
               grep -nE "error:|Error:|fatal error|FAILED|No matching client|OutOfMemory|Could not|ninja: build stopped|cannot find symbol" "$f" | grep -v "^[0-9]*:\s*at " | head -40
+              grep -nE -A8 "CMake Error" "$f" | head -60
               echo '```'
             done
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Ошибка CMake (если упала конфигурация)
+        if: failure()
+        run: |
+          {
+            echo "## CMake"
+            echo '```'
+            grep -nE -B2 -A10 "CMake Error" build.log | head -80 || true
+            echo '--- native.log (хвост) ---'
+            tail -30 native.log 2>/dev/null || echo "native.log пуст"
+            echo '--- ls jni ---'
+            ls TMessagesProj/jni | head -50
+            echo '```'
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Найти готовые APK
