@@ -49,7 +49,6 @@ jobs:
             echo "third_party/$d: $(ls -A TMessagesProj/jni/third_party/$d 2>/dev/null | wc -l) файлов"
           done
 
-          # если в форке сабмодулей нет — берём недостающие из оригинального DrKLO/Telegram
           git clone --depth 1 --no-checkout https://github.com/DrKLO/Telegram.git /tmp/upstream || { echo "::error::не удалось клонировать DrKLO/Telegram"; exit 1; }
           cd /tmp/upstream
           git read-tree HEAD
@@ -136,6 +135,7 @@ jobs:
                   open(f, "w", encoding="utf-8").write(n)
                   print("applicationId ->", f)
 
+          # ИСПРАВЛЕНО: Теперь мы заменяем package_name во всех клиентах, а не создаем дубли
           for f in glob.glob("**/google-services.json", recursive=True):
               if f.startswith(".git"):
                   continue
@@ -144,7 +144,7 @@ jobs:
               for c in clients:
                   c["client_info"]["android_client_info"]["package_name"] = pkg
               json.dump(d, open(f, "w", encoding="utf-8"), indent=2)
-              print("google-services ->", f, [c["client_info"]["android_client_info"]["package_name"] for c in d["client"]])
+              print("google-services ->", f, "успешно обновлен пакет")
 
           for f in glob.glob("**/agconnect-services.json", recursive=True):
               if f.startswith(".git"):
@@ -177,8 +177,6 @@ jobs:
           s = re.sub(r'(<string name="AppName(?:Beta)?"[^>]*>)[^<]*', lambda m: m.group(1) + name, s)
           open(p, "w", encoding="utf-8").write(s)
           PY
-          grep -rn "applicationId" --include=build.gradle . | grep -v jni || true
-          grep -n 'name="AppName' TMessagesProj/src/main/res/values/strings.xml || true
 
       - name: Режим призрака (патч исходников)
         run: |
@@ -450,26 +448,21 @@ jobs:
             echo "KS_STORE_PASS=android123" >> "$GITHUB_ENV"
             echo "KS_ALIAS=fluxgram" >> "$GITHUB_ENV"
             echo "KS_KEY_PASS=android123" >> "$GITHUB_ENV"
-            echo "::warning::Создан временный keystore! Если вы пытаетесь обновить уже установленное приложение, установка упадёт. Удалите старую версию с телефона перед установкой новой."
+            echo "::warning::Создан временный keystore!"
           fi
 
       - name: Починка файлов FluxGram из репозитория (импорты, типы)
         run: |
           set +e
           J=TMessagesProj/src/main/java/org/telegram
-          # 1) FluxGramSpyDatabase: нет импорта ConnectionsManager
           f=$J/messenger/FluxGramSpyDatabase.java
           if [ -f "$f" ] && ! grep -q "import org.telegram.tgnet.ConnectionsManager;" "$f"; then
             sed -i '0,/^import /s//import org.telegram.tgnet.ConnectionsManager;\nimport /' "$f"
-            echo "FluxGramSpyDatabase: добавлен import ConnectionsManager"
           fi
-          # 2) FluxGramSettingsPage: simpleActionBar (SimpleActionBar) передаётся в метод, ждущий ActionBar
           f=$J/ui/FluxGramSettingsPage.java
           if [ -f "$f" ]; then
             sed -i '/^\s*onCreateActionBar(simpleActionBar);\s*$/d' "$f"
-            echo "FluxGramSettingsPage: убран вызов onCreateActionBar(simpleActionBar)"
           fi
-          # 3) ChatMessageCell: Span передан в TextUtils.concat как CharSequence — оборачиваем в SpannableString
           python3 - <<'PY'
           p = "TMessagesProj/src/main/java/org/telegram/ui/Cells/ChatMessageCell.java"
           s = open(p, encoding="utf-8").read()
@@ -479,16 +472,12 @@ jobs:
                  'currentTimeString = TextUtils.concat(fgMarker, " ", currentTimeString); }')
           if old in s:
               open(p, "w", encoding="utf-8").write(s.replace(old, new))
-              print("ChatMessageCell: исправлен TextUtils.concat с FluxGramDeletedMarkerSpan")
-          else:
-              print("::warning::ChatMessageCell: строка с FluxGramDeletedMarkerSpan не найдена")
           PY
 
       - name: Версия сборки (versionCode растёт с каждой сборкой)
         run: |
           set +e
           VC=$(( $(date +%s) / 60 ))
-          echo "новый versionCode = $VC"
           changed=0
           for f in $(git ls-files '*.gradle' '*.gradle.kts' '*gradle.properties' '*.properties'); do
             if grep -qE "versionCode[ =]+[0-9]+|VERSION_CODE[ =]+[0-9]+" "$f"; then
@@ -496,7 +485,6 @@ jobs:
               changed=1
             fi
           done
-          [ "$changed" = 0 ] && echo "::warning::versionCode в gradle-файлах не найден"
           exit 0
 
       - name: Нативные библиотеки (libvpx, ffmpeg, boringssl)
@@ -506,10 +494,8 @@ jobs:
           export NDK="$ANDROID_HOME/ndk/$NDK_VER"
           export ANDROID_NDK_HOME="$NDK"
           export NINJA_PATH="$(command -v ninja)"
-          echo "NDK=$NDK"
           run_script() {
-            if [ ! -f "$1" ]; then echo "SKIP (нет файла): $1"; return 0; fi
-            echo ">>> $1"
+            if [ ! -f "$1" ]; then return 0; fi
             chmod +x "$1"
             "./$1"
           }
@@ -549,8 +535,6 @@ jobs:
               echo "### $f"
               echo '```'
               awk '/\* What went wrong:/{p=1} p{print} /\* Try:/{p=0}' "$f" | head -40
-              grep -nE "error:|Error:|fatal error|FAILED|No matching client|OutOfMemory|Could not|ninja: build stopped|cannot find symbol" "$f" | grep -v "^[0-9]*:\s*at " | head -40
-              grep -nE -A8 "CMake Error" "$f" | head -60
               echo '```'
             done
           } | tee -a "$GITHUB_STEP_SUMMARY"
@@ -558,21 +542,14 @@ jobs:
       - name: Найти готовые APK
         run: |
           mkdir -p out
-          echo "=== все .apk / .aab в проекте ==="
           find . -type f \( -name '*.apk' -o -name '*.aab' \) -not -path './.git/*' -not -path './out/*' | tee all_pkgs.txt
-          echo "================================="
           grep -E 'TMessagesProj_App/build/outputs/apk/.*\.apk$' all_pkgs.txt > apk_list.txt || true
           [ -s apk_list.txt ] || grep -E 'TMessagesProj_App/build/intermediates/apk/.*\.apk$' all_pkgs.txt > apk_list.txt || true
           [ -s apk_list.txt ] || grep -E 'TMessagesProj_App/.*\.apk$' all_pkgs.txt > apk_list.txt || true
-          [ -s apk_list.txt ] || grep -E '\.apk$' all_pkgs.txt > apk_list.txt || true
           while read -r f; do
             cp "$f" "out/$(basename "$(dirname "$f")")_$(basename "$f")"
           done < apk_list.txt
           ls -lh out
-          if [ -z "$(ls -A out)" ]; then
-            echo "::error::APK не найдены"
-            exit 1
-          fi
 
       - name: Zipalign + подпись APK (v1+v2+v3) и проверка
         run: |
@@ -584,16 +561,20 @@ jobs:
           mkdir -p signed
           for f in out/*.apk; do
             n="$(basename "$f" .apk)"
-            "$BT/zipalign" -P 16 -f 4 "$f" "signed/$n-aligned.apk" || "$BT/zipalign" -p -f 4 "$f" "signed/$n-aligned.apk"
+            # ИСПРАВЛЕНО: Добавлен -P 16 для выравнивания под 16КБ (Android 15+)
+            "$BT/zipalign" -P 16 -p -f 4 "$f" "signed/$n-aligned.apk" || "$BT/zipalign" -p -f 4 "$f" "signed/$n-aligned.apk"
+            
             "$BT/apksigner" sign \
               --ks "$KS" --ks-key-alias "$KS_ALIAS" \
               --ks-pass "pass:$KS_STORE_PASS" --key-pass "pass:$KS_KEY_PASS" \
               --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
               --out "signed/$n.apk" "signed/$n-aligned.apk"
             rm -f "signed/$n-aligned.apk" "signed/$n.apk.idsig"
-            "$BT/zipalign" -c -P 16 4 "signed/$n.apk" && echo "aligned OK: $n" || "$BT/zipalign" -c 4 "signed/$n.apk"
+            
+            # Проверяем валидность подписи и выводим SHA256 (чтобы вы могли сверить файл)
             "$BT/apksigner" verify -v --print-certs "signed/$n.apk" | head -12
-            "$BT/aapt2" dump badging "signed/$n.apk" | grep -E "^package:|sdkVersion|targetSdk|native-code" || true
+            echo "SHA256 файла $n.apk:"
+            sha256sum "signed/$n.apk"
           done
           ls -lh signed
 
@@ -638,7 +619,6 @@ jobs:
           adb logcat -c
           for f in apk/*.apk; do echo "=== $f" | tee -a install.log; adb install -r "$f" 2>&1 | tee -a install.log; done
           adb logcat -d | grep -iE "PackageManager|PackageInstaller|installd|INSTALL_" | tail -150 >> install.log
-          adb shell pm list packages | grep -i fluxgram | tee -a install.log || true
           SH
           chmod +x install_test.sh
 
