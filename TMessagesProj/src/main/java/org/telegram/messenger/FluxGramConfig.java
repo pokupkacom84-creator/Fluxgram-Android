@@ -53,6 +53,8 @@ public class FluxGramConfig {
     private static final String PREF_DISABLE_ADS = "fluxgram_disable_ads";
     private static final String PREF_GHOST_STATUS = "fluxgram_ghost_status";
 
+    private static final String PREF_AVATAR_SHAPE = "fluxgram_avatar_shape";
+
     public static final int MARKER_NONE = 0;
     public static final int MARKER_TRASH = 1;
     public static final int MARKER_CROSS = 2;
@@ -85,6 +87,20 @@ public class FluxGramConfig {
 
     public static void setShowIds(boolean value) {
         preferences().edit().putBoolean(PREF_SHOW_IDS, value).apply();
+    }
+
+    /* Avatar shapes (Material You Expressive 3) */
+
+    public static int avatarShape() {
+        int value = preferences().getInt(PREF_AVATAR_SHAPE, FluxGramAvatarShape.SHAPE_CIRCLE);
+        return FluxGramAvatarShape.normalize(value);
+    }
+
+    public static void setAvatarShape(int value) {
+        value = FluxGramAvatarShape.normalize(value);
+        preferences().edit().putInt(PREF_AVATAR_SHAPE, value).apply();
+        FluxGramAvatarShape.updateMorphScheduling();
+        NotificationCenter.getGlobalInstance().postNotificationName(NotificationCenter.didSetNewTheme, false, false);
     }
 
     /* ------------------------------------------------------------------ */

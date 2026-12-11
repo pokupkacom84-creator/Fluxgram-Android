@@ -1,6 +1,9 @@
 package org.telegram.ui;
 
 import android.content.Context;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RectF;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -14,6 +17,8 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 
 import org.telegram.messenger.AndroidUtilities;
+import org.telegram.messenger.FluxGramAvatarShape;
+import org.telegram.messenger.FluxGramConfig;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.R;
 import org.telegram.messenger.Utilities;
@@ -50,8 +55,16 @@ public abstract class FluxGramSettingsPage extends BaseFragment {
     public View createView(Context context) {
         setHasOwnBackground(true);
 
+        /* Stock Android activity header: back button + activity title, not glass. */
         simpleActionBar.setBackButtonImage(R.drawable.ic_ab_back);
         simpleActionBar.setTitle(LocaleController.getString(getTitleRes()));
+        simpleActionBar.setBackButtonContentDescription(LocaleController.getString(R.string.AccDescrGoBack));
+        simpleActionBar.setOccupyStatusBar(!inPreviewMode && !inBubbleMode);
+        simpleActionBar.setBackgroundColor(Theme.getColor(Theme.key_actionBarDefault));
+        simpleActionBar.setTitleColor(Theme.getColor(Theme.key_actionBarDefaultTitle));
+        simpleActionBar.setSubtitleColor(Theme.getColor(Theme.key_actionBarDefaultSubtitle));
+        simpleActionBar.setItemsColor(Theme.getColor(Theme.key_actionBarDefaultIcon), false);
+        simpleActionBar.setItemsBackgroundColor(Theme.getColor(Theme.key_actionBarDefaultSelector), false);
         simpleActionBar.setActionBarMenuOnItemClick(new ActionBar.ActionBarMenuOnItemClick() {
             @Override
             public void onItemClick(int id) {
@@ -71,6 +84,7 @@ public abstract class FluxGramSettingsPage extends BaseFragment {
         scrollView = new ScrollView(context);
         scrollView.setVerticalScrollBarEnabled(false);
         scrollView.setClipToPadding(false);
+        scrollView.setFillViewport(true);
 
         container = new LinearLayout(context);
         container.setOrientation(LinearLayout.VERTICAL);
@@ -109,6 +123,7 @@ public abstract class FluxGramSettingsPage extends BaseFragment {
     protected void addHeader(CharSequence text) {
         HeaderCell cell = new HeaderCell(context());
         cell.setText(text);
+        cell.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
         addView(cell);
     }
 
@@ -193,6 +208,119 @@ public abstract class FluxGramSettingsPage extends BaseFragment {
         View view = new View(context());
         view.setBackgroundColor(Theme.getColor(Theme.key_windowBackgroundGray));
         container.addView(view, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, 10));
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* Material You Expressive 3 avatar shapes                             */
+    /* ------------------------------------------------------------------ */
+
+    protected void showAvatarShapeDialog() {
+        final Context context = context();
+
+        ScrollView scroll = new ScrollView(context);
+        LinearLayout grid = new LinearLayout(context);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setPadding(AndroidUtilities.dp(12), AndroidUtilities.dp(8), AndroidUtilities.dp(12), AndroidUtilities.dp(8));
+
+        final AlertDialog[] dialogRef = new AlertDialog[1];
+
+        int columns = 3;
+        int current = FluxGramConfig.avatarShape();
+        int shapeCount = FluxGramAvatarShape.SHAPE_COUNT;
+
+        for (int rowStart = 0; rowStart < shapeCount; rowStart += columns) {
+            LinearLayout row = new LinearLayout(context);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            for (int col = 0; col < columns; col++) {
+                final int shape = rowStart + col;
+                if (shape >= shapeCount) break;
+
+                LinearLayout chip = new LinearLayout(context);
+                chip.setOrientation(LinearLayout.VERTICAL);
+                chip.setGravity(Gravity.CENTER_HORIZONTAL);
+                chip.setPadding(AndroidUtilities.dp(4), AndroidUtilities.dp(8), AndroidUtilities.dp(4), AndroidUtilities.dp(8));
+                chip.setClickable(true);
+                applyRipple(chip);
+
+                FrameLayout previewFrame = new FrameLayout(context);
+                int previewSize = AndroidUtilities.dp(52);
+                ShapePreviewView preview = new ShapePreviewView(context, shape, shape == current);
+                previewFrame.addView(preview, new FrameLayout.LayoutParams(previewSize, previewSize, Gravity.CENTER));
+                chip.addView(previewFrame, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, AndroidUtilities.dp(58)));
+
+                TextView label = new TextView(context);
+                label.setText(LocaleController.getString(FluxGramAvatarShape.nameRes(shape)));
+                label.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 12);
+                label.setTextColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlackText));
+                label.setGravity(Gravity.CENTER);
+                label.setMaxLines(2);
+                label.setEllipsize(TextUtils.TruncateAt.END);
+                chip.addView(label, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+
+                chip.setOnClickListener(v -> {
+                    FluxGramConfig.setAvatarShape(shape);
+                    if (dialogRef[0] != null) dialogRef[0].dismiss();
+                    rebuild();
+                });
+
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LayoutHelper.WRAP_CONTENT, 1f);
+                row.addView(chip, lp);
+            }
+            grid.addView(row, new LinearLayout.LayoutParams(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT));
+        }
+
+        scroll.addView(grid, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        AlertDialog.Builder builder = new AlertDialog.Builder(context, getResourceProvider());
+        builder.setTitle(LocaleController.getString(R.string.FluxGramAvatarShape));
+        builder.setView(scroll);
+        builder.setNegativeButton(LocaleController.getString(R.string.Cancel), null);
+        dialogRef[0] = builder.create();
+        dialogRef[0].show();
+    }
+
+    /** A single Material shape preview. */
+    private static final class ShapePreviewView extends View {
+        private final int shape;
+        private final boolean selected;
+        private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Path path = new Path();
+        private final RectF bounds = new RectF();
+
+        ShapePreviewView(Context context, int shape, boolean selected) {
+            super(context);
+            this.shape = shape;
+            this.selected = selected;
+            fillPaint.setStyle(Paint.Style.FILL);
+            fillPaint.setColor(Theme.getColor(Theme.key_featuredStickers_addButton));
+            strokePaint.setStyle(Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(AndroidUtilities.dp(2));
+            strokePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            super.onDraw(canvas);
+            float inset = AndroidUtilities.dp(selected ? 7 : 3);
+            bounds.set(inset, inset, getWidth() - inset, getHeight() - inset);
+            if (bounds.width() <= 0 || bounds.height() <= 0) return;
+            path.reset();
+            FluxGramAvatarShape.addToPath(path, bounds, shape);
+            canvas.drawPath(path, fillPaint);
+            if (selected) {
+                strokePaint.setColor(Theme.getColor(Theme.key_windowBackgroundWhiteBlueText));
+                // ring around the chosen shape
+                canvas.drawCircle(getWidth() / 2f, getHeight() / 2f, Math.min(getWidth(), getHeight()) / 2f - AndroidUtilities.dp(1.5f), strokePaint);
+            }
+        }
+    }
+
+    private static void applyRipple(View view) {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        if (view.getContext().getTheme().resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+            view.setBackgroundResource(tv.resourceId);
+        }
     }
 
     protected void showSliderDialog(int titleRes, int value, int min, int max, String suffix, Utilities.Callback<Integer> callback) {

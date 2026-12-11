@@ -31,6 +31,7 @@ import org.telegram.messenger.AndroidUtilities;
 import org.telegram.messenger.ChatObject;
 import org.telegram.messenger.Emoji;
 import org.telegram.messenger.FileLog;
+import org.telegram.messenger.FluxGramAvatarShape;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
 import org.telegram.messenger.R;
@@ -647,7 +648,14 @@ public class AvatarDrawable extends Drawable {
                 canvas.save();
                 canvas.rotate(-45, size / 2.0f, size / 2.0f);
             }
-            if (roundRadius > 0) {
+            if (FluxGramAvatarShape.isActive()) {
+                // Material You Expressive 3 avatar shapes
+                android.graphics.Path shapePath = new android.graphics.Path();
+                AndroidUtilities.rectTmp.set(0, 0, size, size);
+                FluxGramAvatarShape.addToPath(shapePath, AndroidUtilities.rectTmp, org.telegram.messenger.FluxGramConfig.avatarShape());
+                shapePath.close();
+                canvas.drawPath(shapePath, backgroundPaint);
+            } else if (roundRadius > 0) {
                 AndroidUtilities.rectTmp.set(0, 0, size, size);
                 canvas.drawRoundRect(AndroidUtilities.rectTmp, roundRadius, roundRadius, backgroundPaint);
             } else {

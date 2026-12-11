@@ -4,6 +4,7 @@ import android.content.SharedPreferences;
 import android.content.Context;
 
 import org.telegram.messenger.ApplicationLoader;
+import org.telegram.messenger.FluxGramAvatarShape;
 import org.telegram.messenger.FluxGramConfig;
 import org.telegram.messenger.LocaleController;
 import org.telegram.messenger.MessagesController;
@@ -24,6 +25,10 @@ public class FluxGramSettingsActivity extends FluxGramSettingsPage {
     @Override
     protected void fillItems() {
         addHeader(R.string.FluxGramAppearance);
+        addValue(R.string.FluxGramThemes, LocaleController.getString(R.string.FluxGramMaterialYou3), true, v ->
+                presentFragment(new ThemeActivity(ThemeActivity.THEME_TYPE_BASIC)));
+        addValue(R.string.FluxGramAvatarShape, avatarShapeName(), true, v -> showAvatarShapeDialog());
+        addInfo(R.string.FluxGramAvatarShapeInfo);
         addValue(R.string.FluxGramBubbleRadius, SharedConfig.bubbleRadius + " dp", true, v ->
                 showSliderDialog(R.string.FluxGramBubbleRadius, SharedConfig.bubbleRadius, 0, 20, " dp", value -> {
                     SharedConfig.bubbleRadius = value;
@@ -74,6 +79,10 @@ public class FluxGramSettingsActivity extends FluxGramSettingsPage {
         addSwitch(R.string.FluxGramGhostStatus, FluxGramConfig.ghostStatusInDialogs(), false, FluxGramConfig::setGhostStatusInDialogs);
         addInfo(R.string.FluxGramGhostStatusInfo);
         addShadow();
+    }
+
+    private CharSequence avatarShapeName() {
+        return LocaleController.getString(FluxGramAvatarShape.nameRes(FluxGramConfig.avatarShape()));
     }
 
     private CharSequence ghostSummary() {

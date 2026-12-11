@@ -3811,6 +3811,9 @@ public class Theme {
         themes.add(themeInfo);
         themesDict.put("Night", themeInfo);
 
+        /* FluxGram: Material You 3 (Material Design 3 / Material Expressive) */
+        MaterialYouTheme.register(themes, themesDict);
+
         String themesString = themeConfig.getString("themes2", null);
 
         int remoteVersion = themeConfig.getInt("remote_version", 0);
@@ -5447,6 +5450,8 @@ public class Theme {
                     editor.putString("theme", themeInfo.getKey());
                     editor.apply();
                 }
+                /* FluxGram: regenerate Material You 3 scheme from the current system palette */
+                MaterialYouTheme.refresh(themeInfo);
                 String[] wallpaperLink = new String[1];
                 if (themeInfo.assetName != null) {
                     currentColorsNoAccent = getThemeFileValues(null, themeInfo.assetName, null);

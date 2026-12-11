@@ -1407,7 +1407,12 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
                         if (isRoundRect && useRoundRadius) {
                             try {
                                 if (canvas != null) {
-                                    if (roundRadius[0] == 0) {
+                                    if (FluxGramAvatarShape.shouldReplaceCircle(roundRect, roundRadius)) {
+                                        roundPath.reset();
+                                        FluxGramAvatarShape.addToPath(roundPath, roundRect, FluxGramConfig.avatarShape());
+                                        roundPath.close();
+                                        canvas.drawPath(roundPath, roundPaint);
+                                    } else if (roundRadius[0] == 0) {
                                         canvas.drawRect(roundRect, roundPaint);
                                     } else {
                                         canvas.drawRoundRect(roundRect, roundRadius[0], roundRadius[0], roundPaint);
@@ -1517,7 +1522,12 @@ public class ImageReceiver implements NotificationCenter.NotificationCenterDeleg
                         if (isRoundRect && useRoundRadius) {
                             try {
                                 if (canvas != null) {
-                                    if (roundRadius[0] == 0) {
+                                    if (FluxGramAvatarShape.shouldReplaceCircle(roundRect, roundRadius)) {
+                                        roundPath.reset();
+                                        FluxGramAvatarShape.addToPath(roundPath, roundRect, FluxGramConfig.avatarShape());
+                                        roundPath.close();
+                                        canvas.drawPath(roundPath, roundPaint);
+                                    } else if (roundRadius[0] == 0) {
                                         if (reactionLastFrame) {
                                             AndroidUtilities.rectTmp.set(roundRect);
                                             AndroidUtilities.rectTmp.inset(-(drawRegion.width() * ReactionLastFrame.LAST_FRAME_SCALE - drawRegion.width()) / 2f, -(drawRegion.height() * ReactionLastFrame.LAST_FRAME_SCALE - drawRegion.height()) / 2f);
