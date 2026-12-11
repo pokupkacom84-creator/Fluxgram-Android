@@ -268,7 +268,7 @@ public final class FluxGramAvatarShape {
         return norm;
     }
 
-    private static final java.util.HashMap<Integer, Float> NORM_CACHE = new java.util.HashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, Float> NORM_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
 
     /* ------------------------------------------------------------------ */
     /* Morph animation scheduling                                          */
